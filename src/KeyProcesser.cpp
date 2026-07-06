@@ -605,9 +605,16 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed(UINT uCode, _In_reads_(1) WCH
 				}
 				return TRUE;
 			}
-			case VK_BACK:   if (pKeyState) { pKeyState->Category = KEYSTROKE_CATEGORY::CATEGORY_CANDIDATE; pKeyState->Function = KEYSTROKE_FUNCTION::FUNCTION_CANCEL; } return TRUE;
+			// Associated phrases: dismiss the list and let the application handle the editing key.
+			case VK_BACK:
 			case VK_INSERT:
 			case VK_DELETE:
+				if (pKeyState)
+				{
+					pKeyState->Category = KEYSTROKE_CATEGORY::CATEGORY_CANDIDATE;
+					pKeyState->Function = KEYSTROKE_FUNCTION::FUNCTION_CANCEL;
+				}
+				return candidateMode != CANDIDATE_MODE::CANDIDATE_PHRASE;
 			case VK_ESCAPE: if (pKeyState) { pKeyState->Category = KEYSTROKE_CATEGORY::CATEGORY_CANDIDATE; pKeyState->Function = KEYSTROKE_FUNCTION::FUNCTION_CANCEL; } return TRUE;
 		}
 		// Check if the key is valid cand selkeys and set corersponding pKeystate category&function.
@@ -629,7 +636,7 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed(UINT uCode, _In_reads_(1) WCH
 	}
     // cancel associated phrase with anykey except shift
 	if (candidateMode == CANDIDATE_MODE::CANDIDATE_PHRASE
-	&& !(GetCandidateListPhraseModifier() == 0 && uCode == VK_SHIFT))
+	&& uCode != VK_SHIFT)
 	{
 	if (pKeyState)
 	{
