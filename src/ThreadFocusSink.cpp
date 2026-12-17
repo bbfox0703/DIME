@@ -73,7 +73,8 @@ STDAPI CDIME::OnSetThreadFocus()
 
 STDAPI CDIME::OnKillThreadFocus()
 {
-	debugPrint(L"CDIME::OnSetThreadFocus()\n");
+    debugPrint(L"CDIME::OnKillThreadFocus()\n");
+    _LeaveGameMode();
     if (_pUIPresenter)
     {
         ITfDocumentMgr* pCandidateListDocumentMgr = nullptr;
