@@ -152,7 +152,7 @@ public:
 	void _MoveCandidateTo(int x, int y);
 	BOOL _skipCandReposition;  // Skip candidate window repositioning during phrase mode
 
-	HRESULT MakeNotifyWindow(_In_ ITfContext *pContextDocument, _In_ CStringRange *pNotifyText =nullptr, _In_ enum NOTIFY_TYPE notifyType = NOTIFY_TYPE::NOTIFY_CHN_ENG);
+	HRESULT MakeNotifyWindow(_In_opt_ ITfContext *pContextDocument, _In_ CStringRange *pNotifyText =nullptr, _In_ enum NOTIFY_TYPE notifyType = NOTIFY_TYPE::NOTIFY_CHN_ENG);
 	void SetNotifyText(_In_ CStringRange *pNotifyText, _In_opt_ NOTIFY_TYPE notifyType = NOTIFY_TYPE::NOTIFY_CHN_ENG);
 	void ShowNotify(_In_ BOOL showMode, _In_opt_ UINT delayShow = 0, _In_opt_ UINT timeToHide = 0, _In_opt_ NOTIFY_TYPE notifyType = NOTIFY_TYPE::NOTIFY_CHN_ENG);
 	void ClearNotify();

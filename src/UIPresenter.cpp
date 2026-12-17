@@ -396,10 +396,16 @@ STDAPI CUIPresenter::GetPageIndex(UINT *pIndex, UINT uSize, UINT *puPageCnt)
 
 STDAPI CUIPresenter::SetPageIndex(UINT *pIndex, UINT uPageCnt)
 {
-	debugPrint(L"CUIPresenter::SetPageIndex(), index = %d, page count =%d", *pIndex, uPageCnt  );
+    // 修正：原本 debugPrint 的引數先解參考 *pIndex，而 _pCandidateWnd 的 null 檢查寫在之後。
+    // debugPrint 只在 DiagnosticLogging 版（定義 DEBUG_PRINT）才會編譯進去，
+    // 這是「檢查寫在使用之後」的同類地雷（與 GetCurrentPage 当機同一模式）。
     if (_pCandidateWnd == nullptr)
     {
         return E_FAIL;
+    }
+    if (pIndex != nullptr)
+    {
+        debugPrint(L"CUIPresenter::SetPageIndex(), index = %d, page count = %d", *pIndex, uPageCnt);
     }
     return _pCandidateWnd->_SetPageIndex(pIndex, uPageCnt);
 }
@@ -412,13 +418,22 @@ STDAPI CUIPresenter::SetPageIndex(UINT *pIndex, UINT uPageCnt)
 
 STDAPI CUIPresenter::GetCurrentPage(UINT *puPage)
 {
-	debugPrint(L"CUIPresenter::GetCurrentPage(), puPage =%d", _pCandidateWnd->_GetCurrentPage(puPage) );
+    // Check the window before using it. SDL2 hosts call this inside BeginUIElement(),
+    // before MakeCandidateWindow() runs. The old code called _GetCurrentPage() in the
+    // debugPrint arguments, and Release builds evaluate those too (debugPrint is an
+    // empty inline function, not an empty macro). See docs/SDL_UILESS_CRASH.md.
     if (_pCandidateWnd == nullptr)
     {
-        *puPage = 0;
+        debugPrint(L"CUIPresenter::GetCurrentPage(), _pCandidateWnd = nullptr");
+        if (puPage != nullptr)
+        {
+            *puPage = 0;
+        }
         return S_OK;
     }
-    return _pCandidateWnd->_GetCurrentPage(puPage);
+    HRESULT hr = _pCandidateWnd->_GetCurrentPage(puPage);
+    debugPrint(L"CUIPresenter::GetCurrentPage(), hresult = %d", hr);
+    return hr;
 }
 
 //+---------------------------------------------------------------------------
@@ -544,7 +559,7 @@ HRESULT CUIPresenter::_StartCandidateList(TfClientId tfClientId, _In_ ITfDocumen
 	CStringRange notify;
 	RECT rcTextExt = { 0,0,0,0 };
 
-    if (!pRangeComposition || FAILED(_StartLayout(pContextDocument, ec, pRangeComposition)))
+    if (FAILED(_StartLayout(pContextDocument, ec, pRangeComposition)))
     {
         goto Exit;
     }
@@ -628,12 +643,16 @@ void CUIPresenter::_SetCandidateText(_In_ CDIMEArray<CCandidateListItem> *pCandi
 	CConfig::ApplyIMEColorSet(this, isPhraseMode);
 
 #ifdef DEBUG_PRINT
-	for (UINT i = 0; i < pCandidateList->Count(); i++)
+	// 守衛：除錯迴圈會解參考 pCandidateList（正式版因 DEBUG_PRINT 未定義而不執行）。
+	if (pCandidateList != nullptr)
 	{
-		WCHAR key[255], value[255];
-		StringCchCopyNW(key, 255, pCandidateList->GetAt(i)->_ItemString.Get(), pCandidateList->GetAt(i)->_ItemString.GetLength());
-		StringCchCopyNW(value, 255, pCandidateList->GetAt(i)->_FindKeyCode.Get(), pCandidateList->GetAt(i)->_FindKeyCode.GetLength());
-		debugPrint(L"Cand item %d:%s:%s", i, key, value);
+		for (UINT i = 0; i < pCandidateList->Count(); i++)
+		{
+			WCHAR key[255], value[255];
+			StringCchCopyNW(key, 255, pCandidateList->GetAt(i)->_ItemString.Get(), pCandidateList->GetAt(i)->_ItemString.GetLength());
+			StringCchCopyNW(value, 255, pCandidateList->GetAt(i)->_FindKeyCode.Get(), pCandidateList->GetAt(i)->_FindKeyCode.GetLength());
+			debugPrint(L"Cand item %d:%s:%s", i, key, value);
+		}
 	}
 #endif
 
@@ -909,8 +928,10 @@ VOID CUIPresenter::_LayoutChangeNotification(_In_ RECT *lpRect)
 }
 VOID CUIPresenter::_LayoutChangeNotification(_In_ RECT *lpRect, BOOL firstCall)
 {
+	// 修正：null 檢查必須寫在 debugPrint 之前——debugPrint 的引數會先解參考 lpRect，
+	// 而只有 DiagnosticLogging 版才會編譯進去（同 GetCurrentPage 的当機模式）。
+	if (lpRect == nullptr) return;
 	debugPrint(L"CUIPresenter::_LayoutChangeNotification(), top = %d, bottom = %d, right = %d, left = %d", lpRect->top, lpRect->bottom, lpRect->right, lpRect->left);
-	if(lpRect == nullptr) return;
 
 	RECT compRect = * lpRect;
     RECT candRect = {0, 0, 0, 0};
@@ -1448,7 +1469,7 @@ Exit:
     return hr;
 }
 
-HRESULT CUIPresenter::MakeNotifyWindow(_In_ ITfContext *pContextDocument, _In_ CStringRange * notifyText, _In_ enum NOTIFY_TYPE notifyType)
+HRESULT CUIPresenter::MakeNotifyWindow(_In_opt_ ITfContext *pContextDocument, _In_ CStringRange * notifyText, _In_ enum NOTIFY_TYPE notifyType)
 {
 	HRESULT hr = S_OK;
 	size_t idx = (size_t)notifyType;
@@ -1535,7 +1556,11 @@ BOOL CUIPresenter::_AnyHintSlotVisible() const
 {
 	auto& rl = _pNotifyWnds[(size_t)NOTIFY_TYPE::NOTIFY_REVERSE_LOOKUP];
 	auto& sc = _pNotifyWnds[(size_t)NOTIFY_TYPE::NOTIFY_SPECIAL_CODE];
-	return ((rl && rl->_IsWindowVisible()) || (sc && sc->_IsWindowVisible())) ? TRUE : FALSE;
+	// 遊戲降级模式的自繪組字列也是「組合性提示插槽」，須一併納入守衛判斷：
+	// 否則切英數時 CHN_ENG 通知會蓋掉正在顯示的組字列（見 ShowNotifyText 的 CHN_ENG 守衛）。
+	auto& gc = _pNotifyWnds[(size_t)NOTIFY_TYPE::NOTIFY_COMPOSING];
+	return ((rl && rl->_IsWindowVisible()) || (sc && sc->_IsWindowVisible())
+		|| (gc && gc->_IsWindowVisible())) ? TRUE : FALSE;
 }
 
 BOOL CUIPresenter::_DecideStackGrowUp() const
