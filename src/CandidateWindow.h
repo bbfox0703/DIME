@@ -50,8 +50,15 @@ enum class CANDWND_ACTION
 
 typedef HRESULT (*CANDWNDCALLBACK)(void *pv, enum CANDWND_ACTION action);
 
+#ifdef DIME_UNIT_TESTING
+namespace DIMEIntegratedTests { class UIPresenterIntegrationTest; }
+#endif
+
 class CCandidateWindow : public CBaseWindow
 {
+#ifdef DIME_UNIT_TESTING
+    friend class DIMEIntegratedTests::UIPresenterIntegrationTest;
+#endif
 public:
     CCandidateWindow(_In_ CANDWNDCALLBACK pfnCallback, _In_ void *pv, _In_ CCandidateRange *pIndexRange, _In_ BOOL isStoreAppMode);
     virtual ~CCandidateWindow();
