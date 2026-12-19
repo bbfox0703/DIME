@@ -55,6 +55,7 @@ public:
 
     HRESULT _GetTextExt(_Inout_ RECT *lpRect);
     ITfContext* _GetContextDocument() { return _pContextDocument; };
+    bool _HasCompositionRange() const { return _pRangeComposition != nullptr; }
 
 	virtual VOID _LayoutChangeNotification(_In_ RECT *lpRect) = 0;
 	
@@ -62,7 +63,7 @@ public:
 
 private:
     HRESULT _AdviseTextLayoutSink();
-    HRESULT _UnadviseTextLayoutSink();
+    static HRESULT _UnadviseTextLayoutSink(ITfContext* context, DWORD cookie);
 
 private:
     ITfRange* _pRangeComposition;

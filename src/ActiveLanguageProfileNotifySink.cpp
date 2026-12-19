@@ -89,10 +89,11 @@ STDAPI CDIME::OnActivated(_In_ REFCLSID clsid, _In_ REFGUID guidProfile, _In_ BO
 
 
 		// SetFocus to focused document manager for probing the composition range
-		ITfDocumentMgr* pDocuMgr;
-		if (SUCCEEDED(_GetThreadMgr()->GetFocus(&pDocuMgr)) && pDocuMgr)
+		ITfDocumentMgr* pDocuMgr = nullptr;
+		if (_pThreadMgr && SUCCEEDED(_pThreadMgr->GetFocus(&pDocuMgr)) && pDocuMgr)
 		{
 			OnSetFocus(pDocuMgr, NULL);
+			pDocuMgr->Release();
 		}
 
 	}

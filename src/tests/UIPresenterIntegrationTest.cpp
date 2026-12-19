@@ -297,6 +297,114 @@ namespace DIMEIntegratedTests
         }
     };
 
+    // Minimal host context that lets the sink re-enter itself from Release and AdviseSink.
+    class CellLayoutContext final : public StubTfContext, public ITfSource, public ITfContextView, public ITfRange
+    {
+    public:
+        CComPtr<ITfEditSession> pending;
+        RECT bounds = { 457, 375, 2818, 413 };
+        TfEditCookie validCookie = 1;
+        int reads = 0;
+        int requests = 0;
+        bool defer = false;
+        HRESULT result = S_OK;
+        BOOL isClipped = FALSE;
+
+        STDMETHODIMP_(ULONG) AddRef() override { return StubTfContext::AddRef(); }
+        CTfTextLayoutSink* onRelease = nullptr;
+        bool detached = false;
+        STDMETHODIMP_(ULONG) Release() override
+        {
+            if (onRelease)
+            {
+                auto* sink = onRelease;
+                onRelease = nullptr;
+                detached = !sink->_HasCompositionRange() && !sink->_GetContextDocument();
+                if (detached)
+                    sink->_EndLayout();
+            }
+            return StubTfContext::Release();
+        }
+        STDMETHODIMP QueryInterface(REFIID iid, void** out) override
+        {
+            if (iid == IID_ITfSource) *out = static_cast<ITfSource*>(this);
+            else if (iid == IID_ITfContextView) *out = static_cast<ITfContextView*>(this);
+            else if (iid == IID_ITfRange) *out = static_cast<ITfRange*>(this);
+            else return StubTfContext::QueryInterface(iid, out);
+            AddRef();
+            return S_OK;
+        }
+        CTfTextLayoutSink* onAdvise = nullptr;
+        int unsubscribed = 0;
+        STDMETHODIMP AdviseSink(REFIID, IUnknown*, DWORD* cookie) override
+        {
+            if (onAdvise)
+                onAdvise->_EndLayout();
+            *cookie = 1;
+            return S_OK;
+        }
+        STDMETHODIMP UnadviseSink(DWORD cookie) override
+        {
+            if (cookie == 1)
+                ++unsubscribed;
+            return S_OK;
+        }
+        STDMETHODIMP GetActiveView(ITfContextView** view) override
+        {
+            *view = this;
+            AddRef();
+            return S_OK;
+        }
+        STDMETHODIMP GetWnd(HWND* window) override { *window = nullptr; return S_OK; }
+        STDMETHODIMP RequestEditSession(TfClientId, ITfEditSession* edit, DWORD flags, HRESULT* hr) override
+        {
+            ++requests;
+            if (defer && (flags & TF_ES_SYNC))
+                *hr = TF_E_SYNCHRONOUS;
+            else if (defer || (flags & TF_ES_ASYNC))
+            {
+                pending = edit;
+                *hr = TF_S_ASYNC;
+            }
+            else
+                *hr = edit->DoEditSession(validCookie);
+            return S_OK;
+        }
+        STDMETHODIMP GetTextExt(TfEditCookie ec, ITfRange*, RECT* rect, BOOL* clipped) override
+        {
+            ++reads;
+            if (ec != validCookie) return TF_E_NOLOCK;
+            *rect = bounds;
+            *clipped = isClipped;
+            return result;
+        }
+
+        STDMETHODIMP GetText(TfEditCookie, DWORD, WCHAR*, ULONG, ULONG*) override { return E_NOTIMPL; }
+        STDMETHODIMP SetText(TfEditCookie, DWORD, const WCHAR*, LONG) override { return E_NOTIMPL; }
+        STDMETHODIMP GetFormattedText(TfEditCookie, IDataObject**) override { return E_NOTIMPL; }
+        STDMETHODIMP GetEmbedded(TfEditCookie, REFGUID, REFIID, IUnknown**) override { return E_NOTIMPL; }
+        STDMETHODIMP InsertEmbedded(TfEditCookie, DWORD, IDataObject*) override { return E_NOTIMPL; }
+        STDMETHODIMP ShiftStart(TfEditCookie, LONG, LONG*, const TF_HALTCOND*) override { return E_NOTIMPL; }
+        STDMETHODIMP ShiftEnd(TfEditCookie, LONG, LONG*, const TF_HALTCOND*) override { return E_NOTIMPL; }
+        STDMETHODIMP ShiftStartToRange(TfEditCookie, ITfRange*, TfAnchor) override { return E_NOTIMPL; }
+        STDMETHODIMP ShiftEndToRange(TfEditCookie, ITfRange*, TfAnchor) override { return E_NOTIMPL; }
+        STDMETHODIMP ShiftStartRegion(TfEditCookie, TfShiftDir, BOOL*) override { return E_NOTIMPL; }
+        STDMETHODIMP ShiftEndRegion(TfEditCookie, TfShiftDir, BOOL*) override { return E_NOTIMPL; }
+        STDMETHODIMP IsEmpty(TfEditCookie, BOOL*) override { return E_NOTIMPL; }
+        STDMETHODIMP Collapse(TfEditCookie, TfAnchor) override { return E_NOTIMPL; }
+        STDMETHODIMP IsEqualStart(TfEditCookie, ITfRange*, TfAnchor, BOOL*) override { return E_NOTIMPL; }
+        STDMETHODIMP IsEqualEnd(TfEditCookie, ITfRange*, TfAnchor, BOOL*) override { return E_NOTIMPL; }
+        STDMETHODIMP CompareStart(TfEditCookie, ITfRange*, TfAnchor, LONG*) override { return E_NOTIMPL; }
+        STDMETHODIMP CompareEnd(TfEditCookie, ITfRange*, TfAnchor, LONG*) override { return E_NOTIMPL; }
+        STDMETHODIMP AdjustForInsert(TfEditCookie, ULONG, BOOL*) override { return E_NOTIMPL; }
+        STDMETHODIMP GetGravity(TfGravity*, TfGravity*) override { return E_NOTIMPL; }
+        STDMETHODIMP SetGravity(TfEditCookie, TfGravity, TfGravity) override { return E_NOTIMPL; }
+        STDMETHODIMP Clone(ITfRange**) override { return E_NOTIMPL; }
+        STDMETHODIMP GetContext(ITfContext**) override { return E_NOTIMPL; }
+        STDMETHODIMP GetRangeFromPoint(TfEditCookie, const POINT*, DWORD, ITfRange**) override { return E_NOTIMPL; }
+        STDMETHODIMP GetScreenExt(RECT*) override { return E_NOTIMPL; }
+    };
+
     TEST_CLASS(UIPresenterIntegrationTest)
     {
     public:
@@ -318,6 +426,29 @@ namespace DIMEIntegratedTests
         TEST_CLASS_CLEANUP(ClassCleanup)
         {
             Logger::WriteMessage("UIPresenterIntegrationTest: Cleanup\n");
+        }
+
+        TEST_METHOD(Lifetime_LayoutEndsBeforeSubscriptionReturns)
+        {
+            CellLayoutContext context;
+            CUIPresenter ui(nullptr, nullptr);
+            context.onAdvise = &ui;
+            Assert::AreEqual(E_ABORT, ui._StartLayout(&context, 1, &context));
+            Assert::AreEqual(1, context.unsubscribed);
+            Assert::IsNull(ui._GetContextDocument());
+            Assert::IsFalse(ui._HasCompositionRange());
+        }
+
+        TEST_METHOD(Lifetime_Issue148_RangeReleaseCanReenterLayoutCleanup)
+        {
+            CellLayoutContext context;
+            CUIPresenter ui(nullptr, nullptr);
+            Assert::AreEqual(S_OK, ui._StartLayout(&context, 1, &context));
+            context.onRelease = &ui;
+            ui._EndLayout();
+            Assert::IsTrue(context.detached);
+            Assert::AreEqual(2UL, context.AddRef());
+            context.Release();
         }
 
         // IT-06-01: UIPresenter Construction and Initialization
