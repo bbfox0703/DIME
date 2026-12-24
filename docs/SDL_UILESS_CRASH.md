@@ -1,6 +1,6 @@
 # Host crash in SDL2 games — null `_pCandidateWnd` in `CUIPresenter::GetCurrentPage`
 
-- **Status:** Root cause found (2026-12-25). Not fixed yet.
+- **Status:** Fixed (2026-12-25), with an automated test. Not yet checked in the game.
 - **Affected version:** 1.3.714.60611 (x64). The code line dates from 2013, so older versions are likely affected too.
 - **Severity:** High (host process crash, unsaved data is lost)
 - **Seen in:** Europa Universalis IV 1.37.5.0 (SDL2, statically linked)
@@ -59,30 +59,18 @@ STDAPI CUIPresenter::GetCurrentPage(UINT *puPage)
 
 Note: any host which calls `GetCurrentPage` inside `BeginUIElement` can hit the same crash. It is not specific to this game.
 
-## Suggested fix
+## Fix
 
-Do the null check first, then log the result:
+The null check now comes first. Upstream (jrywu/DIME) fixed the same line in e5fbff4 and d7053ff; the fork change is based on those.
 
-```cpp
-STDAPI CUIPresenter::GetCurrentPage(UINT *puPage)
-{
-    if (_pCandidateWnd == nullptr)
-    {
-        *puPage = 0;
-        return S_OK;
-    }
-    HRESULT hr = _pCandidateWnd->_GetCurrentPage(puPage);
-	debugPrint(L"CUIPresenter::GetCurrentPage(), *puPage = %d, hr = 0x%08x", *puPage, hr);
-    return hr;
-}
-```
+The same upstream change also covers hosts that give DIME an empty (read-only) context instead of a real text store, which some games do. DIME then shows candidates without starting a composition, and sends the chosen text as keyboard input.
 
 ## Test
 
-- Add a case next to `IT06_06_GetCurrentPage` in `src/tests/UIPresenterIntegrationTest.cpp`: call `GetCurrentPage` without `MakeCandidateWindow`. Expect `S_OK` and page `0`. Current code crashes here.
-- Manual: type root keys in an SDL2 game text input. Game keeps running.
+- Automated: `Issue156_CandidatePageBeforeWindowCreation` in `src/tests` calls `GetCurrentPage` before the candidate window exists. It expects `S_OK` and page `0`.
+- Manual: type root keys in an SDL2 game text input. The game keeps running.
 
 ## Not verified
 
-- The fix above is not built or tested yet.
-- After the fix, SDL2 gets an empty list on `BeginUIElement`. Whether the candidate list then shows up correctly in the game (via `UpdateUIElement`) needs a check.
+- The fix has not been tried in Europa Universalis IV or another SDL2 game.
+- SDL2 now gets an empty list on `BeginUIElement`. Whether the candidate list then shows up correctly in the game (through `UpdateUIElement`) still needs a check.
