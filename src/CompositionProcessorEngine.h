@@ -45,12 +45,14 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #ifdef DIME_UNIT_TESTING
 namespace DIMEUnitTests { class TableDictionaryEngineTest; }
+namespace DIMEIntegratedTests { class TSFCoreLogicIntegrationTest; }
 #endif
 
 class CCompositionProcessorEngine
 {
 #ifdef DIME_UNIT_TESTING
     friend class DIMEUnitTests::TableDictionaryEngineTest;
+    friend class DIMEIntegratedTests::TSFCoreLogicIntegrationTest;
 #endif
 public:
     CCompositionProcessorEngine(_In_opt_ CDIME *pTextService);

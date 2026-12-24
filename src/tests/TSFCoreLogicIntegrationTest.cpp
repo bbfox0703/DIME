@@ -754,6 +754,34 @@ namespace DIMEIntegratedTests
                 L"Esc in phrase mode must cancel the phrase candidate.");
         }
 
+        // Fork behavior: associated phrases are picked with a bare digit.
+        // Upstream needs Shift+digit, so a merge must not bring that back.
+        TEST_METHOD(Fork_PhraseSelection_UsesDigitWithoutShift)
+        {
+            CCompositionProcessorEngine engine(nullptr);
+            const IME_MODE modes[] = { IME_MODE::IME_MODE_ARRAY, IME_MODE::IME_MODE_PHONETIC,
+                                       IME_MODE::IME_MODE_DAYI, IME_MODE::IME_MODE_GENERIC };
+            const auto modifiers = Global::ModifiersValue;
+            for (IME_MODE mode : modes)
+            {
+                engine.SetupCandidateListRange(mode);
+                engine._pActiveCandidateListIndexRange = &engine._phraseCandidateListIndexRange;
+                const UINT keys = engine._phraseCandidateListIndexRange.Count();
+                Assert::IsTrue(keys >= 9);
+                for (UINT i = 0; i < keys; ++i)
+                {
+                    WCHAR digit = L"1234567890"[i];
+                    _KEYSTROKE_STATE state = {};
+                    Global::ModifiersValue = 0;
+                    const BOOL needed = engine.IsVirtualKeyNeed(digit, &digit, TRUE,
+                        CANDIDATE_MODE::CANDIDATE_PHRASE, FALSE, keys, -1, &state);
+                    Global::ModifiersValue = modifiers;
+                    Assert::IsTrue(needed != FALSE, L"A bare digit must be taken as a selection key.");
+                    Assert::IsTrue(state.Function == KEYSTROKE_FUNCTION::FUNCTION_SELECT_BY_NUMBER);
+                }
+            }
+        }
+
         TEST_METHOD(Issue142_PhraseEditingKeys_ReachApplication)
         {
             CCompositionProcessorEngine engine(nullptr);
