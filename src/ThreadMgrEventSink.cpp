@@ -78,7 +78,7 @@ STDAPI CDIME::OnUninitDocumentMgr(_In_ ITfDocumentMgr *pDocMgr)
 STDAPI CDIME::OnSetFocus(_In_ ITfDocumentMgr *pDocMgrFocus, _In_opt_ ITfDocumentMgr *pDocMgrPrevFocus)
 {
 	debugPrint(L"CDIME::OnSetFocus() _isChinese = %d, _lastKeyboardMode = %d\n", _isChinese, _lastKeyboardMode);
-    pDocMgrPrevFocus;
+    if (pDocMgrFocus != pDocMgrPrevFocus) _LeaveGameMode();
 	ITfContext* pContext = nullptr;
 
 	// Reload config if INI file changed (e.g., DIMESettings.exe saved new settings)
@@ -187,18 +187,12 @@ STDAPI CDIME::OnSetFocus(_In_ ITfDocumentMgr *pDocMgrFocus, _In_opt_ ITfDocument
         }
     }
 
-    if (_pDocMgrLastFocused)
-    {
-        _pDocMgrLastFocused->Release();
-		_pDocMgrLastFocused = nullptr;
-    }
-
+    if (pDocMgrFocus)
+        pDocMgrFocus->AddRef();
+    auto* previous = _pDocMgrLastFocused;
     _pDocMgrLastFocused = pDocMgrFocus;
-
-    if (_pDocMgrLastFocused)
-    {
-        _pDocMgrLastFocused->AddRef();
-    }
+    if (previous)
+        previous->Release();
 
 	debugPrint(L"leaving CDIME::OnSetFocus()\n");
     return S_OK;
@@ -213,8 +207,7 @@ STDAPI CDIME::OnSetFocus(_In_ ITfDocumentMgr *pDocMgrFocus, _In_opt_ ITfDocument
 
 STDAPI CDIME::OnPushContext(_In_ ITfContext *pContext)
 {
-    pContext;
-
+    if (_isGameMode && pContext) _LeaveGameMode();
     return E_NOTIMPL;
 }
 
@@ -227,8 +220,7 @@ STDAPI CDIME::OnPushContext(_In_ ITfContext *pContext)
 
 STDAPI CDIME::OnPopContext(_In_ ITfContext *pContext)
 {
-    pContext;
-
+    if (_isGameMode && pContext) _LeaveGameMode();
     return E_NOTIMPL;
 }
 

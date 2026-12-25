@@ -247,7 +247,7 @@ CDIME::CDIME()
     _pCompartmentConversionEventSink = nullptr;
     _pCompartmentDoubleSingleByteEventSink = nullptr;
 	
-	for (UINT i =0 ; i<5 ; i++)
+	for (UINT i = 0; i < IM_SLOTS; ++i)
 	{
 		_pReverseConversion[i] = nullptr;
 		_pITfReverseConversion[i] = nullptr;
@@ -256,6 +256,9 @@ CDIME::CDIME()
 	_isChinese = FALSE;
 	_lastKeyboardMode = FALSE;
 	_isFullShape = FALSE;
+	// 遊戲降级模式旗標：建構子集中清零，後續由 _IsKeyEaten 依 host 狀態動態設定。
+	_isGameMode = FALSE;
+	_isGameComposing = FALSE;
 
 	// Get Process Integrity level
 	DWORD err = 0;
@@ -314,7 +317,11 @@ CDIME::CDIME()
 		debugPrint(L"Error %d", err);
 	}
 	//Retrieve current process name
-	GetModuleBaseName(GetCurrentProcess(), NULL, _processName, MAX_PATH);
+	if (!GetModuleBaseName(GetCurrentProcess(), NULL, _processName, MAX_PATH))
+    {
+        _processName[0] = 0;
+    }
+    _processName[MAX_PATH - 1] = 0;
 
 	_newlyActivated = FALSE;
 
@@ -326,30 +333,39 @@ CDIME::CDIME()
 //
 //----------------------------------------------------------------------------
 
+static void DisconnectSink(CCompartmentEventSink*& member)
+{
+    auto* sink = member;
+    member = nullptr;
+    if (sink)
+    {
+        sink->_Unadvise();
+        sink->Release();
+    }
+}
+
+void CDIME::_DisconnectUI()
+{
+    auto* presenter = _pUIPresenter;
+    _pUIPresenter = nullptr;
+    if (presenter)
+    {
+        presenter->Shutdown();
+        presenter->Release();
+    }
+    DisconnectSink(_pCompartmentKeyboardOpenEventSink);
+    DisconnectSink(_pCompartmentIMEModeEventSink);
+    DisconnectSink(_pCompartmentConversionEventSink);
+    DisconnectSink(_pCompartmentDoubleSingleByteEventSink);
+}
+
 CDIME::~CDIME()
 {
 	debugPrint(L"CDIME:~CDIME() destructor");
-	if (_pUIPresenter)
-    {
-        delete _pUIPresenter;
-        _pUIPresenter = nullptr;
-    }
-
-	ReleaseReverseConversion();
-
-    // Release all compartment event sinks
-    if (_pCompartmentKeyboardOpenEventSink) {
-        _pCompartmentKeyboardOpenEventSink->_Unadvise();
-    }
-    if (_pCompartmentIMEModeEventSink) {
-        _pCompartmentIMEModeEventSink->_Unadvise();
-    }
-    if (_pCompartmentConversionEventSink) {
-        _pCompartmentConversionEventSink->_Unadvise();
-    }
-    if (_pCompartmentDoubleSingleByteEventSink) {
-        _pCompartmentDoubleSingleByteEventSink->_Unadvise();
-    }
+    _DisconnectUI();
+    if (_pITfFnSearchCandidateProvider)
+        _UninitFunctionProviderSink();
+    ReleaseReverseConversion();
 
     // Clean up other resources
     if (_pCompartmentConversion) {
@@ -504,6 +520,12 @@ STDAPI CDIME::ActivateEx(ITfThreadMgr *pThreadMgr, TfClientId tfClientId, DWORD 
     _tfClientId = tfClientId;
     _dwActivateFlags = dwFlags;
 
+    // 每次啟動都重置降级模式旗標，確保不同 host（遊戲 vs 一般 TSF app）間不會殘留狀態。
+    _isGameMode = FALSE;
+    _isGameComposing = FALSE;
+    _gameTarget = nullptr;
+    _gameQueued = 0;
+
 
 	debugPrint(L"CDIME::ActivateEx(); _InitThreadMgrEventSink.");
     if (!_InitThreadMgrEventSink())
@@ -579,11 +601,20 @@ ExitError:
 
 STDAPI CDIME::Deactivate()
 {
+    _LeaveGameMode();
 	debugPrint(L"CDIME::Deactivate()");
+    _UninitFunctionProviderSink();
+    if (_pContext)
+        _EndComposition(_pContext);
+    _DisconnectUI();
+    _candidateMode = CANDIDATE_MODE::CANDIDATE_NONE;
+    _isCandidateWithWildcard = FALSE;
+    ReleaseReverseConversion();
     if (_pCompositionProcessorEngine)
     {
-        delete _pCompositionProcessorEngine;
+        auto* engine = _pCompositionProcessorEngine;
 		_pCompositionProcessorEngine = nullptr;
+        delete engine;
 
 		//original do this in deconstructor of compositionprocessorengine
 		if (_pLanguageBar_IMEModeW8 && Global::isWindows8)
@@ -612,62 +643,7 @@ STDAPI CDIME::Deactivate()
 			delete _pCompartmentConversion;
 			_pCompartmentConversion = nullptr;
 		}
-		if (_pCompartmentKeyboardOpenEventSink && Global::isWindows8)
-		{
-			_pCompartmentKeyboardOpenEventSink->_Unadvise();
-			delete _pCompartmentKeyboardOpenEventSink;
-			_pCompartmentKeyboardOpenEventSink = nullptr;
-		}
-		if (_pCompartmentIMEModeEventSink)
-		{
-			_pCompartmentIMEModeEventSink->_Unadvise();
-			delete _pCompartmentIMEModeEventSink;
-			_pCompartmentIMEModeEventSink = nullptr;
-		}
-		if (_pCompartmentConversionEventSink)
-		{
-			_pCompartmentConversionEventSink->_Unadvise();
-			delete _pCompartmentConversionEventSink;
-			_pCompartmentConversionEventSink = nullptr;
-		}
-		if (_pCompartmentDoubleSingleByteEventSink)
-		{
-			_pCompartmentDoubleSingleByteEventSink->_Unadvise();
-			delete _pCompartmentDoubleSingleByteEventSink;
-			_pCompartmentDoubleSingleByteEventSink = nullptr;
-		}
-
-
-	}
-
-	if(_pITfReverseConversion[(UINT)Global::imeMode])
-		{
-			_pITfReverseConversion[(UINT)Global::imeMode]->Release();
-			_pITfReverseConversion[(UINT)Global::imeMode] = nullptr;
-		}
-
-    ITfContext* pContext = _pContext;
-    if (_pContext)
-    {   
-        pContext->AddRef();
-        _EndComposition(_pContext);
     }
-
-    if (_pUIPresenter)
-    {
-        delete _pUIPresenter;
-        _pUIPresenter = nullptr;
-
-        if (pContext)
-        {
-            pContext->Release();
-        }
-
-        _candidateMode = CANDIDATE_MODE::CANDIDATE_NONE;
-        _isCandidateWithWildcard = FALSE;
-    }
-
-    _UninitFunctionProviderSink();
 
     _UninitThreadFocusSink();
 
@@ -691,15 +667,18 @@ STDAPI CDIME::Deactivate()
     
     if (_pThreadMgr != nullptr)
     {
-        _pThreadMgr->Release();
+        auto* manager = _pThreadMgr;
+        _pThreadMgr = nullptr;
+        manager->Release();
     }
 
     _tfClientId = TF_CLIENTID_NULL;
 
     if (_pDocMgrLastFocused)
     {
-        _pDocMgrLastFocused->Release();
-		_pDocMgrLastFocused = nullptr;
+        auto* document = _pDocMgrLastFocused;
+        _pDocMgrLastFocused = nullptr;
+        document->Release();
     }
 
 	
@@ -1066,8 +1045,9 @@ void CDIME::_LoadConfig(BOOL isForce, IME_MODE imeMode)
 	{
 		if(_pITfReverseConversion[(UINT)imeMode])
 		{
-			_pITfReverseConversion[(UINT)imeMode]->Release();
-			_pITfReverseConversion[(UINT)imeMode] = nullptr;
+            auto* previous = _pITfReverseConversion[(UINT)imeMode];
+            _pITfReverseConversion[(UINT)imeMode] = nullptr;
+            previous->Release();
 		}
 		if(!IsEqualCLSID(CConfig::GetReverseConverstionCLSID(), CLSID_NULL) && !IsEqualCLSID(CConfig::GetReverseConversionGUIDProfile(), CLSID_NULL))
 		{
@@ -1081,14 +1061,15 @@ void CDIME::_LoadConfig(BOOL isForce, IME_MODE imeMode)
 					BSTR bstr = nullptr;
 					bstr = SysAllocStringLen(L"一" , (UINT) 1);
 					ITfReverseConversionList* reverseConversionList = nullptr;
-					if(bstr && FAILED(_pITfReverseConversion[(UINT)imeMode]->DoReverseConversion(bstr, &reverseConversionList)) || reverseConversionList == nullptr)
-					{
-						_pITfReverseConversion[(UINT)imeMode] = nullptr;
-					}
-					else
-					{
-						reverseConversionList->Release();
-					}
+                    auto*& provider = _pITfReverseConversion[(UINT)imeMode];
+                    if (!bstr || FAILED(provider->DoReverseConversion(bstr, &reverseConversionList)) || !reverseConversionList)
+                    {
+                        auto* failed = provider;
+                        provider = nullptr;
+                        failed->Release();
+                    }
+                    if (reverseConversionList)
+                        reverseConversionList->Release();
 					SysFreeString(bstr);
 				}
 				pITfReverseConversionMgr->Release();

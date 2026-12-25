@@ -41,7 +41,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "UIPresenter.h"
 #include "CompositionProcessorEngine.h"
 #include "BaseStructure.h"
-#include <memory> // Include for smart pointers
+#include <memory>
+#include <wrl/client.h>
 
 //////////////////////////////////////////////////////////////////////
 //
@@ -68,7 +69,6 @@ CUIPresenter::CUIPresenter(_In_ CDIME *pTextService, CCompositionProcessorEngine
     _updatedFlags = 0;
     _uiElementId = (DWORD)-1;
     _isShowMode = TRUE;
-    _refCount = 1;
 
     // Initialize locations off-screen
     _candLocation = { UI::DEFAULT_WINDOW_X, UI::DEFAULT_WINDOW_Y };
@@ -87,8 +87,17 @@ CUIPresenter::CUIPresenter(_In_ CDIME *pTextService, CCompositionProcessorEngine
 CUIPresenter::~CUIPresenter()
 {
     debugPrint(L"CUIPresenter::~CUIPresenter() destructor");
+    Shutdown();
+}
+
+void CUIPresenter::Shutdown()
+{
+    if (_shutdown)
+        return;
+    _shutdown = true;
     _EndCandidateList();
     DisposeNotifyWindow();
+    _pIndexRange = nullptr;
     if (_pTextService)
     {
         _pTextService->Release();
@@ -148,11 +157,7 @@ STDAPI CUIPresenter::QueryInterface(REFIID riid, _Outptr_ void **ppvObj)
 
 STDAPI_(ULONG) CUIPresenter::AddRef()
 {
-    // Increment both refcounts to maintain consistency
-    // Parent class manages ITfTextLayoutSink refcount
-    // This class manages overall COM object refcount
-    CTfTextLayoutSink::AddRef();
-    return ++_refCount;
+    return CTfTextLayoutSink::AddRef();
 }
 
 //+---------------------------------------------------------------------------
@@ -163,23 +168,7 @@ STDAPI_(ULONG) CUIPresenter::AddRef()
 
 STDAPI_(ULONG) CUIPresenter::Release()
 {
-    // Must decrement our refcount first and check for zero
-    // before calling parent Release, because parent Release
-    // may delete the object if its refcount hits zero
-    LONG cr = --_refCount;
-
-    assert(_refCount >= 0);
-
-    if (_refCount == 0)
-    {
-        delete this;  // Destructor calls parent destructor which will handle parent refcount
-        return 0;
-    }
-
-    // Still alive, so also decrement parent refcount
-    CTfTextLayoutSink::Release();
-
-    return cr;
+    return CTfTextLayoutSink::Release();
 }
 
 //+---------------------------------------------------------------------------
@@ -396,10 +385,16 @@ STDAPI CUIPresenter::GetPageIndex(UINT *pIndex, UINT uSize, UINT *puPageCnt)
 
 STDAPI CUIPresenter::SetPageIndex(UINT *pIndex, UINT uPageCnt)
 {
-	debugPrint(L"CUIPresenter::SetPageIndex(), index = %d, page count =%d", *pIndex, uPageCnt  );
+    // 修正：原本 debugPrint 的引數先解參考 *pIndex，而 _pCandidateWnd 的 null 檢查寫在之後。
+    // debugPrint 只在 DiagnosticLogging 版（定義 DEBUG_PRINT）才會編譯進去，
+    // 這是「檢查寫在使用之後」的同類地雷（與 GetCurrentPage 当機同一模式）。
     if (_pCandidateWnd == nullptr)
     {
         return E_FAIL;
+    }
+    if (pIndex != nullptr)
+    {
+        debugPrint(L"CUIPresenter::SetPageIndex(), index = %d, page count = %d", *pIndex, uPageCnt);
     }
     return _pCandidateWnd->_SetPageIndex(pIndex, uPageCnt);
 }
@@ -412,13 +407,22 @@ STDAPI CUIPresenter::SetPageIndex(UINT *pIndex, UINT uPageCnt)
 
 STDAPI CUIPresenter::GetCurrentPage(UINT *puPage)
 {
-	debugPrint(L"CUIPresenter::GetCurrentPage(), puPage =%d", _pCandidateWnd->_GetCurrentPage(puPage) );
+    // Check the window before using it. SDL2 hosts call this inside BeginUIElement(),
+    // before MakeCandidateWindow() runs. The old code called _GetCurrentPage() in the
+    // debugPrint arguments, and Release builds evaluate those too (debugPrint is an
+    // empty inline function, not an empty macro). See docs/SDL_UILESS_CRASH.md.
     if (_pCandidateWnd == nullptr)
     {
-        *puPage = 0;
+        debugPrint(L"CUIPresenter::GetCurrentPage(), _pCandidateWnd = nullptr");
+        if (puPage != nullptr)
+        {
+            *puPage = 0;
+        }
         return S_OK;
     }
-    return _pCandidateWnd->_GetCurrentPage(puPage);
+    HRESULT hr = _pCandidateWnd->_GetCurrentPage(puPage);
+    debugPrint(L"CUIPresenter::GetCurrentPage(), hresult = %d", hr);
+    return hr;
 }
 
 //+---------------------------------------------------------------------------
@@ -544,7 +548,7 @@ HRESULT CUIPresenter::_StartCandidateList(TfClientId tfClientId, _In_ ITfDocumen
 	CStringRange notify;
 	RECT rcTextExt = { 0,0,0,0 };
 
-    if (!pRangeComposition || FAILED(_StartLayout(pContextDocument, ec, pRangeComposition)))
+    if (FAILED(_StartLayout(pContextDocument, ec, pRangeComposition)))
     {
         goto Exit;
     }
@@ -604,8 +608,10 @@ Exit:
 void CUIPresenter::_EndCandidateList()
 {
 	debugPrint(L"CUIPresenter::_EndCandidateList()");
-    
-	EndUIElement();
+    if (_endingCandidates)
+        return;
+    _endingCandidates = true;
+    EndUIElement();
 	_ClearCandidateList();
 	//ClearNotify(); //should not clear notify to preserve array special code notify
 	_UpdateUIElement();
@@ -613,7 +619,7 @@ void CUIPresenter::_EndCandidateList()
     DisposeCandidateWindow();
 
     _EndLayout();
-
+    _endingCandidates = false;
 }
 
 //+---------------------------------------------------------------------------
@@ -628,12 +634,16 @@ void CUIPresenter::_SetCandidateText(_In_ CDIMEArray<CCandidateListItem> *pCandi
 	CConfig::ApplyIMEColorSet(this, isPhraseMode);
 
 #ifdef DEBUG_PRINT
-	for (UINT i = 0; i < pCandidateList->Count(); i++)
+	// 守衛：除錯迴圈會解參考 pCandidateList（正式版因 DEBUG_PRINT 未定義而不執行）。
+	if (pCandidateList != nullptr)
 	{
-		WCHAR key[255], value[255];
-		StringCchCopyNW(key, 255, pCandidateList->GetAt(i)->_ItemString.Get(), pCandidateList->GetAt(i)->_ItemString.GetLength());
-		StringCchCopyNW(value, 255, pCandidateList->GetAt(i)->_FindKeyCode.Get(), pCandidateList->GetAt(i)->_FindKeyCode.GetLength());
-		debugPrint(L"Cand item %d:%s:%s", i, key, value);
+		for (UINT i = 0; i < pCandidateList->Count(); i++)
+		{
+			WCHAR key[255], value[255];
+			StringCchCopyNW(key, 255, pCandidateList->GetAt(i)->_ItemString.Get(), pCandidateList->GetAt(i)->_ItemString.GetLength());
+			StringCchCopyNW(value, 255, pCandidateList->GetAt(i)->_FindKeyCode.Get(), pCandidateList->GetAt(i)->_FindKeyCode.GetLength());
+			debugPrint(L"Cand item %d:%s:%s", i, key, value);
+		}
 	}
 #endif
 
@@ -677,13 +687,18 @@ void CUIPresenter::AddCandidateToUI(_In_ CDIMEArray<CCandidateListItem> *pCandid
 
 void CUIPresenter::SetPageIndexWithScrollInfo(_In_ CDIMEArray<CCandidateListItem> *pCandidateList)
 {
-    if (!_pIndexRange || !pCandidateList || !_pCandidateWnd)
+    if (!_pCandidateWnd)
         return;
 
     _pCandidateWnd->_SetCandIndexRange(_pIndexRange);
-
-    UINT candCntInPage = _pIndexRange->Count();
-    UINT bufferSize = (pCandidateList->Count() + candCntInPage - 1) / candCntInPage;
+    const UINT candCntInPage = _pIndexRange ? _pIndexRange->Count() : 0;
+    if (!candCntInPage || !pCandidateList || !pCandidateList->Count())
+    {
+        _pCandidateWnd->_SetPageIndex(nullptr, 0);
+        _pCandidateWnd->_SetScrollInfo(0, 0);
+        return;
+    }
+    const UINT bufferSize = 1 + (pCandidateList->Count() - 1) / candCntInPage;
     std::vector<UINT> pageIndex(bufferSize);
 
     for (UINT i = 0; i < bufferSize; i++)
@@ -909,8 +924,10 @@ VOID CUIPresenter::_LayoutChangeNotification(_In_ RECT *lpRect)
 }
 VOID CUIPresenter::_LayoutChangeNotification(_In_ RECT *lpRect, BOOL firstCall)
 {
+	// 修正：null 檢查必須寫在 debugPrint 之前——debugPrint 的引數會先解參考 lpRect，
+	// 而只有 DiagnosticLogging 版才會編譯進去（同 GetCurrentPage 的当機模式）。
+	if (lpRect == nullptr) return;
 	debugPrint(L"CUIPresenter::_LayoutChangeNotification(), top = %d, bottom = %d, right = %d, left = %d", lpRect->top, lpRect->bottom, lpRect->right, lpRect->left);
-	if(lpRect == nullptr) return;
 
 	RECT compRect = * lpRect;
     RECT candRect = {0, 0, 0, 0};
@@ -919,15 +936,14 @@ VOID CUIPresenter::_LayoutChangeNotification(_In_ RECT *lpRect, BOOL firstCall)
 	POINT notifyPt = {0, 0};
 
 	ITfContext *pContext =  _GetContextDocument();
-	ITfContextView * pView = nullptr;
-	HWND parentWndHandle = nullptr;
+	Microsoft::WRL::ComPtr<ITfContextView> pView;
+    HWND parentWndHandle = nullptr;
 	POINT caretPt = { 0, 0 };
-
+	
 	if (pContext && SUCCEEDED(pContext->GetActiveView(&pView)) && pView)
 	{
 		debugPrint(L"parentWndHandle got from pContext");
 		pView->GetWnd(&parentWndHandle);
-		pView->Release();
 	}
 	else
 	{
@@ -1114,9 +1130,9 @@ HRESULT CUIPresenter::_NotifyChangeNotification(_In_ enum NOTIFY_WND action, _In
 			                 || isHintSlot;
 			if (needProbe && _pTextService && _GetContextDocument() == nullptr)  //layout is not started. we need to do probecomposition to start layout
 			{
-				ITfContext* pContext = nullptr;
-				ITfThreadMgr* pThreadMgr = nullptr;
-				ITfDocumentMgr* pDocumentMgr = nullptr;
+                Microsoft::WRL::ComPtr<ITfContext> pContext;
+                ITfThreadMgr* pThreadMgr = nullptr;
+                Microsoft::WRL::ComPtr<ITfDocumentMgr> pDocumentMgr;
 				pThreadMgr = _pTextService->_GetThreadMgr();
 				if (pThreadMgr)
 				{
@@ -1125,10 +1141,8 @@ HRESULT CUIPresenter::_NotifyChangeNotification(_In_ enum NOTIFY_WND action, _In
 						if(SUCCEEDED(pDocumentMgr->GetTop(&pContext)) && pContext)
 						{
 							ShowNotify(TRUE, 0, (UINT) wParam, nt);
-							_pTextService->_ProbeComposition(pContext);
-							pContext->Release();
+							_pTextService->_ProbeComposition(pContext.Get());
 						}
-						pDocumentMgr->Release();
 					}
 				}
 			}
@@ -1261,7 +1275,7 @@ HRESULT CUIPresenter::_UpdateUIElement()
 {
 	
     HRESULT hr = S_OK;
-	if(_pTextService == nullptr) return hr;
+	if (!_pTextService || _uiElementId == static_cast<DWORD>(-1)) return hr;
     ITfThreadMgr* pThreadMgr = _pTextService->_GetThreadMgr();
     if (nullptr == pThreadMgr)
     {
@@ -1439,7 +1453,9 @@ HRESULT CUIPresenter::EndUIElement()
     hr = pThreadMgr->QueryInterface(IID_ITfUIElementMgr, (void **)&pUIElementMgr);
     if (hr == S_OK && pUIElementMgr)
     {
-        pUIElementMgr->EndUIElement(_uiElementId);
+        const auto id = _uiElementId;
+        _uiElementId = static_cast<DWORD>(-1);
+        pUIElementMgr->EndUIElement(id);
         pUIElementMgr->Release();
     }
 
@@ -1448,7 +1464,7 @@ Exit:
     return hr;
 }
 
-HRESULT CUIPresenter::MakeNotifyWindow(_In_ ITfContext *pContextDocument, _In_ CStringRange * notifyText, _In_ enum NOTIFY_TYPE notifyType)
+HRESULT CUIPresenter::MakeNotifyWindow(_In_opt_ ITfContext *pContextDocument, _In_ CStringRange * notifyText, _In_ enum NOTIFY_TYPE notifyType)
 {
 	HRESULT hr = S_OK;
 	size_t idx = (size_t)notifyType;
@@ -1463,11 +1479,10 @@ HRESULT CUIPresenter::MakeNotifyWindow(_In_ ITfContext *pContextDocument, _In_ C
     if (nullptr == slot)	return S_FALSE;
 
 	HWND parentWndHandle = nullptr;
-    ITfContextView* pView = nullptr;
+    Microsoft::WRL::ComPtr<ITfContextView> pView;
     if (pContextDocument && SUCCEEDED(pContextDocument->GetActiveView(&pView)) && pView)
     {
         pView->GetWnd(&parentWndHandle);
-        pView->Release();
     }
 
 	// Rebuild the shared font for the host monitor's real DPI BEFORE creating
@@ -1535,7 +1550,11 @@ BOOL CUIPresenter::_AnyHintSlotVisible() const
 {
 	auto& rl = _pNotifyWnds[(size_t)NOTIFY_TYPE::NOTIFY_REVERSE_LOOKUP];
 	auto& sc = _pNotifyWnds[(size_t)NOTIFY_TYPE::NOTIFY_SPECIAL_CODE];
-	return ((rl && rl->_IsWindowVisible()) || (sc && sc->_IsWindowVisible())) ? TRUE : FALSE;
+	// 遊戲降级模式的自繪組字列也是「組合性提示插槽」，須一併納入守衛判斷：
+	// 否則切英數時 CHN_ENG 通知會蓋掉正在顯示的組字列（見 ShowNotifyText 的 CHN_ENG 守衛）。
+	auto& gc = _pNotifyWnds[(size_t)NOTIFY_TYPE::NOTIFY_COMPOSING];
+	return ((rl && rl->_IsWindowVisible()) || (sc && sc->_IsWindowVisible())
+		|| (gc && gc->_IsWindowVisible())) ? TRUE : FALSE;
 }
 
 BOOL CUIPresenter::_DecideStackGrowUp() const
@@ -1622,9 +1641,9 @@ void CUIPresenter::ResetCompRange()
 void CUIPresenter::ShowNotifyText(_In_ CStringRange* pNotifyText, _In_opt_ UINT delayShow, _In_opt_ UINT timeToHide, _In_opt_ NOTIFY_TYPE notifyType)
 {
 	//if(pNotifyText) debugPrint(L"CUIPresenter::ShowNotifyText(): text = %s, delayShow = %d, timeTimeHide = %d, notifyType= %d, _inFocus = %d, ", pNotifyText->Get(), delayShow, timeToHide, notifyType, _inFocus);
-	ITfContext* pContext = _GetContextDocument();
-	ITfThreadMgr* pThreadMgr = nullptr;
-	ITfDocumentMgr* pDocumentMgr = nullptr;
+    Microsoft::WRL::ComPtr<ITfContext> pContext(_GetContextDocument());
+    ITfThreadMgr* pThreadMgr = nullptr;
+    Microsoft::WRL::ComPtr<ITfDocumentMgr> pDocumentMgr;
 
 	size_t idx = (size_t)notifyType;
 	if (idx >= _pNotifyWnds.size()) return;
@@ -1638,7 +1657,6 @@ void CUIPresenter::ShowNotifyText(_In_ CStringRange* pNotifyText, _In_opt_ UINT 
 	// Replace-in-place for the SAME slot; leave OTHER slots untouched (was: ClearNotify all).
 	DisposeNotifyWindow(notifyType);
 
-	BOOL needReleaseContext = FALSE;
 	if(pContext == nullptr && _pTextService)
 	{
 		pThreadMgr = _pTextService->_GetThreadMgr();
@@ -1647,15 +1665,13 @@ void CUIPresenter::ShowNotifyText(_In_ CStringRange* pNotifyText, _In_opt_ UINT 
 			if (SUCCEEDED(pThreadMgr->GetFocus(&pDocumentMgr)) && pDocumentMgr)
 			{
 				pDocumentMgr->GetTop(&pContext);
-				needReleaseContext = (pContext != nullptr);
-				pDocumentMgr->Release();
 			}
 		}
 	}
 
 	if(pContext != nullptr)
 	{
-		if(MakeNotifyWindow(pContext, pNotifyText, notifyType)== S_OK)
+		if(MakeNotifyWindow(pContext.Get(), pNotifyText, notifyType)== S_OK)
 		{
 
 			if (CConfig::GetEffectiveDarkMode())
@@ -1666,12 +1682,11 @@ void CUIPresenter::ShowNotifyText(_In_ CStringRange* pNotifyText, _In_opt_ UINT 
 			_SetNotifyTextColor(CConfig::GetLightItemColor(), CConfig::GetLightItemBGColor());
 
 			HWND parentWndHandle = nullptr;
-			ITfContextView* pView = nullptr;
+            Microsoft::WRL::ComPtr<ITfContextView> pView;
 
 			if (SUCCEEDED(pContext->GetActiveView(&pView)) && pView)
 			{
 				pView->GetWnd(&parentWndHandle);
-				pView->Release();
 				debugPrint(L" parentWndHandle = %x , FocusHwnd = %x, ActiveHwnd =%x, ForeGroundHWnd = %x", parentWndHandle, GetFocus(), GetActiveWindow(), GetForegroundWindow());
 				// Ensure font matches current monitor's DPI before sizing/showing notify window
 				if (Global::isWindows8 && parentWndHandle) CConfig::SetDefaultTextFont(parentWndHandle);
@@ -1820,14 +1835,12 @@ void CUIPresenter::ShowNotifyText(_In_ CStringRange* pNotifyText, _In_opt_ UINT 
 				       || notifyType == NOTIFY_TYPE::NOTIFY_REVERSE_LOOKUP
 				       || notifyType == NOTIFY_TYPE::NOTIFY_SPECIAL_CODE
 				       || notifyType == NOTIFY_TYPE::NOTIFY_BEEP) )
-					_pTextService->_ProbeComposition(pContext);
+					_pTextService->_ProbeComposition(pContext.Get());
 
 			}
 
 		}
 
-		if (needReleaseContext)
-			pContext->Release();
 	}
 
 
@@ -1855,25 +1868,18 @@ HRESULT CUIPresenter::MakeCandidateWindow(_In_ ITfContext *pContextDocument, _In
 {
     HRESULT hr = S_OK;
 
-    if (nullptr != _pCandidateWnd || _pTextService == nullptr)
-    {
-        hr = E_FAIL;
-		goto Exit;
-    }
+    if (_pCandidateWnd || !_pTextService)
+        return E_FAIL;
 
-	_pCandidateWnd = std::make_unique <CCandidateWindow>(_CandWndCallback, this, _pIndexRange, _pTextService->_IsStoreAppMode());
-    if (_pCandidateWnd == nullptr)
-    {
-        hr = E_OUTOFMEMORY;
-        goto Exit;
-    }
+    _pCandidateWnd = std::make_unique<CCandidateWindow>(_CandWndCallback, this, _pIndexRange, _pTextService->_IsStoreAppMode());
+    if (!_pCandidateWnd)
+        return E_OUTOFMEMORY;
 
     HWND parentWndHandle = nullptr;
-    ITfContextView* pView = nullptr;
+    Microsoft::WRL::ComPtr<ITfContextView> pView;
     if (pContextDocument && SUCCEEDED(pContextDocument->GetActiveView(&pView)) && pView)
     {
         pView->GetWnd(&parentWndHandle);
-        pView->Release();
     }
 
     // Rebuild the shared font for the host monitor's real DPI before the window

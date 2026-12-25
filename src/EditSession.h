@@ -42,7 +42,7 @@ class CDIME;
 class CEditSessionBase : public ITfEditSession
 {
 public:
-    CEditSessionBase(_In_ CDIME *pTextService, _In_ ITfContext *pContext);
+    CEditSessionBase(_In_opt_ CDIME *pTextService, _In_opt_ ITfContext *pContext);
     virtual ~CEditSessionBase();
 
     // IUnknown

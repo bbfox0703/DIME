@@ -90,7 +90,6 @@ __inline UINT VKeyFromVKPacketAndWchar(UINT vk, WCHAR wch)
 BOOL CDIME::_IsKeyEaten(_In_ ITfContext *pContext, UINT codeIn, _Out_ UINT *pCodeOut, _Out_writes_(1) WCHAR *pwch, _Inout_opt_ _KEYSTROKE_STATE *pKeyState)
 {
 	debugPrint(L"CDIME::_IsKeyEaten(), codein = %d", codeIn);
-    pContext;
     *pCodeOut = codeIn;
 
 
@@ -113,12 +112,10 @@ BOOL CDIME::_IsKeyEaten(_In_ ITfContext *pContext, UINT codeIn, _Out_ UINT *pCod
         *pwch = L'\0';
     }
 
-    // if the keyboard is disabled, we don't eat keys.
-    if (_IsKeyboardDisabled())
+    if (!_ReadKeyboardState(pContext, isOpen))
     {
         return FALSE;
     }
-
     //
     // Map virtual key to character code
     //
@@ -273,51 +270,83 @@ WCHAR CDIME::ConvertVKey(UINT code)
 
 //+---------------------------------------------------------------------------
 //
-// _IsKeyboardDisabled
-//
+// Read the two TSF flags independently. An unset compartment returns S_FALSE.
 //----------------------------------------------------------------------------
 
-BOOL CDIME::_IsKeyboardDisabled()
+BOOL CDIME::_ReadContextFlags(ITfContext* context, BOOL& disabled, BOOL& empty)
 {
-    ITfDocumentMgr* pDocMgrFocus = nullptr;
-    ITfContext* pContext = nullptr;
-    BOOL isDisabled = FALSE;
+    if (!context) return FALSE;
+    CCompartment keyboard(context, _tfClientId, GUID_COMPARTMENT_KEYBOARD_DISABLED);
+    CCompartment store(context, _tfClientId, GUID_COMPARTMENT_EMPTYCONTEXT);
+    return SUCCEEDED(keyboard._GetCompartmentBOOL(disabled)) &&
+           SUCCEEDED(store._GetCompartmentBOOL(empty));
+}
 
-    if ((_pThreadMgr && _pThreadMgr->GetFocus(&pDocMgrFocus) != S_OK) ||
-        (pDocMgrFocus == nullptr))
+BOOL CDIME::_ReadKeyboardState(ITfContext* keyContext, BOOL isOpen)
+{
+    ITfDocumentMgr* focus = nullptr;
+    ITfContext* context = nullptr;
+    BOOL disabled = FALSE;
+    BOOL empty = FALSE;
+    HWND target = nullptr;
+    BOOL valid = _pThreadMgr && _pThreadMgr->GetFocus(&focus) == S_OK && focus &&
+        focus->GetTop(&context) == S_OK && _ReadContextFlags(context, disabled, empty);
+
+    // Only an empty context can use the fallback. Keep normal TSF input independent of HWNDs.
+    if (valid && empty && isOpen && !_IsSecureMode() && context == keyContext)
     {
-        // if there is no focus document manager object, the keyboard 
-        // is disabled.
-        isDisabled = TRUE;
+        TF_STATUS status = {};
+        GUITHREADINFO info = {};
+        info.cbSize = sizeof(info);
+        HWND window = GetFocus();
+        if (window && GetGUIThreadInfo(0, &info) && info.hwndFocus == window &&
+            GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId() &&
+            context->GetStatus(&status) == S_OK && !(status.dwDynamicFlags & TF_SD_READONLY))
+        {
+            target = window;
+        }
     }
-    else if ((pDocMgrFocus && pDocMgrFocus->GetTop(&pContext) != S_OK) ||
-        (pContext == nullptr))
+    if (context) context->Release();
+    if (focus) focus->Release();
+    if (!valid)
     {
-        // if there is no context object, the keyboard is disabled.
-        isDisabled = TRUE;
+        _LeaveGameMode();
+        return FALSE;
     }
-    else
+    return _ApplyKeyboardState(disabled, empty, target);
+}
+
+BOOL CDIME::_ApplyKeyboardState(BOOL disabled, BOOL empty, HWND target)
+{
+    if (!empty)
     {
-        CCompartment CompartmentKeyboardDisabled(_pThreadMgr, _tfClientId, GUID_COMPARTMENT_KEYBOARD_DISABLED);
-        CompartmentKeyboardDisabled._GetCompartmentBOOL(isDisabled);
-
-        CCompartment CompartmentEmptyContext(_pThreadMgr, _tfClientId, GUID_COMPARTMENT_EMPTYCONTEXT);
-        CompartmentEmptyContext._GetCompartmentBOOL(isDisabled);
+        _LeaveGameMode();
+        return !disabled;
     }
 
-    if (pContext)
+    // The empty text store can also set KEYBOARD_DISABLED. Never borrow a TSF buffer.
+    if (_isGameMode && _gameTarget != target) _LeaveGameMode();
+    if (!target || _pComposition || (!_isGameMode &&
+        (_candidateMode != CANDIDATE_MODE::CANDIDATE_NONE ||
+         (_pCompositionProcessorEngine && _pCompositionProcessorEngine->GetVirtualKeyLength()))))
     {
-        pContext->Release();
+        _LeaveGameMode();
+        return FALSE;
     }
+    _gameTarget = target;
+    _isGameMode = TRUE;
+    return TRUE;
+}
 
-    if (pDocMgrFocus)
-    {
-        pDocMgrFocus->Release();
-    }
-
-	debugPrint(L" CDIME::_IsKeyboardDisabled(), isDisabled = %d", isDisabled);
-
-    return isDisabled;
+void CDIME::_LeaveGameMode()
+{
+    if (!_isGameMode && !_isGameComposing) return;
+    _isGameMode = FALSE;
+    _isGameComposing = FALSE;
+    _gameQueued = 0;
+    _gameTarget = nullptr;
+    _HideGameComposing();
+    if (!_pComposition) _DeleteCandidateList(TRUE, nullptr);
 }
 
 //+---------------------------------------------------------------------------
@@ -329,8 +358,10 @@ BOOL CDIME::_IsKeyboardDisabled()
 
 STDAPI CDIME::OnSetFocus(BOOL fForeground)
 {
-	fForeground;
-
+    if (!fForeground)
+    {
+        _LeaveGameMode();
+    }
     return S_OK;
 }
 
@@ -368,7 +399,8 @@ STDAPI CDIME::OnTestKeyDown(ITfContext *pContext, WPARAM wParam, LPARAM lParam, 
         KeystrokeState.Category = KEYSTROKE_CATEGORY::CATEGORY_COMPOSING;
         _InvokeKeyHandler(pContext, code, wch, (DWORD)lParam, KeystrokeState);
     }
-	else if (KeystrokeState.Category == KEYSTROKE_CATEGORY::CATEGORY_CANDIDATE 
+	else if (!*pIsEaten
+        && KeystrokeState.Category == KEYSTROKE_CATEGORY::CATEGORY_CANDIDATE
         && KeystrokeState.Function == KEYSTROKE_FUNCTION::FUNCTION_CANCEL) //cancel associated phrase with anykey.
 	{
 		_InvokeKeyHandler(pContext, code, wch, (DWORD)lParam, KeystrokeState);
@@ -409,7 +441,10 @@ STDAPI CDIME::OnKeyDown(ITfContext *pContext, WPARAM wParam, LPARAM lParam, BOOL
         //
         // Invoke key handler edit session
         //
-        if (code == VK_ESCAPE)
+        if (code == VK_ESCAPE &&
+            !(_candidateMode == CANDIDATE_MODE::CANDIDATE_PHRASE &&
+              KeystrokeState.Category == KEYSTROKE_CATEGORY::CATEGORY_CANDIDATE &&
+              KeystrokeState.Function == KEYSTROKE_FUNCTION::FUNCTION_CANCEL))
         {
             KeystrokeState.Category = KEYSTROKE_CATEGORY::CATEGORY_COMPOSING;
         }
@@ -423,7 +458,8 @@ STDAPI CDIME::OnKeyDown(ITfContext *pContext, WPARAM wParam, LPARAM lParam, BOOL
 
         if (needInvokeKeyHandler)
         {
-            _InvokeKeyHandler(pContext, code, wch, (DWORD)lParam, KeystrokeState);
+            _InvokeKeyHandler(pContext, code, wch, (DWORD)lParam, KeystrokeState, pIsEaten);
+            if (!*pIsEaten) return S_OK;
         }
     }
     else if (KeystrokeState.Category == KEYSTROKE_CATEGORY::CATEGORY_INVOKE_COMPOSITION_EDIT_SESSION)

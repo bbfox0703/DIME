@@ -65,7 +65,10 @@ STDAPI CGetTextExtentEditSession::DoEditSession(TfEditCookie ec)
 	debugPrint(L"CGetTextExtentEditSession::DoEditSession() ec = %x \n", ec);
     RECT rc = {0, 0, 0, 0};
     BOOL isClipped = TRUE;
-	
+
+    // Candidate lists without a composition (game mode) have no range to measure.
+    if (_pRangeComposition == nullptr)
+        return S_FALSE;
 
     if (SUCCEEDED(_pContextView->GetTextExt(ec, _pRangeComposition, &rc, &isClipped)))
     {

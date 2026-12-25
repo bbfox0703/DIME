@@ -334,17 +334,21 @@ void CLangBarItemButton::CleanUp()
         pThreadMgr = nullptr;
     }
 
-    if (_pCompartment)
-    {
-        delete _pCompartment;
-        _pCompartment = nullptr;
-    }
-
     if (_pCompartmentEventSink)
     {
-        delete _pCompartmentEventSink;
+        auto* sink = _pCompartmentEventSink;
         _pCompartmentEventSink = nullptr;
+        sink->_Unadvise();
+        sink->Release();
     }
+    if (_pCompartment)
+    {
+        auto* compartment = _pCompartment;
+        _pCompartment = nullptr;
+        delete compartment;
+    }
+    if (_pLangBarItemSink)
+        UnadviseSink(_cookie);
 }
 
 //+---------------------------------------------------------------------------
@@ -684,8 +688,9 @@ STDAPI CLangBarItemButton::UnadviseSink(DWORD dwCookie)
         return CONNECT_E_NOCONNECTION;
     }
 
-    _pLangBarItemSink->Release();
+    auto* sink = _pLangBarItemSink;
     _pLangBarItemSink = nullptr;
+    sink->Release();
 
     return S_OK;
 }
@@ -759,6 +764,8 @@ HRESULT CLangBarItemButton::_RemoveItem(_In_ ITfThreadMgr *pThreadMgr)
 BOOL CLangBarItemButton::_RegisterCompartment(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, REFGUID guidCompartment)
 {
 	debugPrint(L"CLangBarItemButton::_RegisterCompartment()");
+    if (_pCompartment)
+        return TRUE;
     _pCompartment = new (std::nothrow) CCompartment(pThreadMgr, tfClientId, guidCompartment);
     if (_pCompartment)
     {
@@ -1112,6 +1119,7 @@ void CDIME::KeyboardOpenCompartmentUpdated(_In_ ITfThreadMgr *pThreadMgr, _In_ R
 
 void CDIME::OnKeyboardClosed()
 {
+    _LeaveGameMode();
 	debugPrint(L"CDIME::OnKeyboardClosed()\n");
 	// switching to English (native) mode delete the phrase candidate window before exiting.
 	_isChinese = FALSE;
@@ -1131,6 +1139,7 @@ void CDIME::OnKeyboardOpen()
 
 void CDIME::OnSwitchedToFullShape()
 {
+    _LeaveGameMode();
 	debugPrint(L"CDIME::OnSwitchedToFullShape()\n");
 	_isFullShape = TRUE;
 	if(_IsComposing()) 
@@ -1144,6 +1153,7 @@ void CDIME::OnSwitchedToFullShape()
 
 void CDIME::OnSwitchedToHalfShape()
 {
+    _LeaveGameMode();
 	debugPrint(L"CDIME::OnSwitchedToHalfShape()\n");
 	_isFullShape = FALSE;
 	if(_IsComposing()) 

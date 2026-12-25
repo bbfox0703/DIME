@@ -308,14 +308,16 @@ HRESULT CKeyStateComposing::HandleKeyInput(KeyHandlerEditSessionDTO dto)
 HRESULT CKeyStateComposing::HandleKeyInputAndConvert(KeyHandlerEditSessionDTO dto)
 {
     if (_pTextService == nullptr) return E_FAIL;
-    _pTextService->_HandleCompositionInput(dto.ec, dto.pContext, dto.wch);
+    HRESULT input = _pTextService->_HandleCompositionInput(dto.ec, dto.pContext, dto.wch);
+    if (input != S_OK) return input;
     return _pTextService->_HandleCompositionConvert(dto.ec, dto.pContext, FALSE, FALSE);
 }
 
 HRESULT CKeyStateComposing::HandleKeyInputAndConvertWildCard(KeyHandlerEditSessionDTO dto)
 {
     if (_pTextService == nullptr) return E_FAIL;
-    _pTextService->_HandleCompositionInput(dto.ec, dto.pContext, dto.wch);
+    HRESULT input = _pTextService->_HandleCompositionInput(dto.ec, dto.pContext, dto.wch);
+    if (input != S_OK) return input;
     return _pTextService->_HandleCompositionConvert(dto.ec, dto.pContext, TRUE, FALSE);
 }
 

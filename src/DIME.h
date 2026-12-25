@@ -44,6 +44,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // Forward declaration for integration tests
 namespace DIMEIntegratedTests {
     class TSFIntegrationTest;
+    class TSFCoreLogicIntegrationTest;
 }
 #endif
 
@@ -137,7 +138,7 @@ public:
 	STDMETHODIMP GetReverseConversion(_In_ LANGID langid, _In_   REFGUID guidProfile, _In_ DWORD dwflag, _Out_ ITfReverseConversion **ppReverseConversion);
 
 	void _AsyncReverseConversion(_In_ ITfContext* pContext);
-	HRESULT _AsyncReverseConversionNotification(_In_ TfEditCookie ec,_In_ ITfContext *pContext);
+	HRESULT _AsyncReverseConversionNotification(TfEditCookie ec, ITfContext* pContext, CUIPresenter* expected);
 
 	void ReleaseReverseConversion();
 	 // Get language profile.
@@ -156,7 +157,8 @@ public:
 
     // functions for the composition object.
     void _SetComposition(_In_ ITfComposition *pComposition);
-    void _TerminateComposition(TfEditCookie ec, _In_ ITfContext *pContext, BOOL isCalledFromDeactivate = FALSE);
+    void _TerminateComposition(TfEditCookie ec, _In_ ITfContext *pContext, BOOL isCalledFromDeactivate = FALSE,
+                               ITfComposition* expected = nullptr);
     void _SaveCompositionContext(_In_ ITfContext *pContext);
 
     // key event handlers for composition/candidate/phrase common objects.
@@ -238,7 +240,20 @@ private:
 	
     void _StartComposition(_In_ ITfContext *pContext);
     void _EndComposition(_In_opt_ ITfContext *pContext);
-    BOOL _IsKeyboardDisabled();
+    friend class CKeyHandlerEditSession;
+    BOOL _ReadKeyboardState(ITfContext* keyContext, BOOL isOpen);
+    BOOL _ReadContextFlags(ITfContext* context, BOOL& disabled, BOOL& empty);
+    BOOL _ApplyKeyboardState(BOOL disabled, BOOL empty, HWND target);
+    void _LeaveGameMode();
+    void _ShowGameComposingString(_In_ CStringRange* pstrAddString);
+    void _HideGameComposing();
+    using PostGameChar = BOOL (*)(HWND, WCHAR);
+    HRESULT _SendGameTextToApp(HWND target, const WCHAR* text, UINT length, PostGameChar post);
+    // A retry must resume at the first character that Windows did not queue.
+    UINT _gameQueued = 0;
+    HWND _gameTarget = nullptr;
+    WCHAR _gamePrefix[MAX_COMMIT_LENGTH] = {};
+    HRESULT _GameStartCandidateList(TfEditCookie ec, _In_ ITfContext *pContext);
 
     
     HRESULT _AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *pContext, _In_ CStringRange *pstrAddString);
@@ -250,13 +265,13 @@ private:
     HRESULT _RemoveDummyCompositionForComposing(TfEditCookie ec, _In_ ITfComposition *pComposition);
 
     // Invoke key handler edit session
-    HRESULT _InvokeKeyHandler(_In_ ITfContext *pContext, UINT code, WCHAR wch, DWORD flags, _KEYSTROKE_STATE keyState);
+    HRESULT _InvokeKeyHandler(_In_ ITfContext *pContext, UINT code, WCHAR wch, DWORD flags, _KEYSTROKE_STATE keyState, _Inout_opt_ BOOL* eaten = nullptr);
 
     // function for the language property
     BOOL _SetCompositionLanguage(TfEditCookie ec, _In_ ITfContext *pContext);
 
     // function for the display attribute
-    void _ClearCompositionDisplayAttributes(TfEditCookie ec, _In_ ITfContext *pContext);
+    void _ClearCompositionDisplayAttributes(TfEditCookie ec, _In_ ITfContext *pContext, ITfComposition* composition);
     BOOL _SetCompositionDisplayAttributes(TfEditCookie ec, _In_ ITfContext *pContext, TfGuidAtom gaDisplayAttribute);
     BOOL _InitDisplayAttributeGuidAtom();
 
@@ -289,6 +304,7 @@ private:
 
     BOOL _InitFunctionProviderSink();
     void _UninitFunctionProviderSink();
+    void _DisconnectUI();
 
 	BOOL _AddTextProcessorEngine(LANGID inLangID = 0, GUID inGuidProfile = GUID_NULL);
 
@@ -299,6 +315,7 @@ private:
 #ifdef DIME_UNIT_TESTING
 	// Friend declaration for integration tests - allows access to private members for testing
 	friend class DIMEIntegratedTests::TSFIntegrationTest;
+    friend class DIMEIntegratedTests::TSFCoreLogicIntegrationTest;
 #endif
 
 	// function for process candidate
@@ -397,6 +414,10 @@ private:
 	BOOL _isChinese;
 	BOOL _isFullShape;
 	BOOL _lastKeyboardMode;
+	// 遊戲降级模式旗標：_isGameMode = host 是空 text store（遊戲／舊式 non-TSF app）；
+	// _isGameComposing = 此模式下已緩衝字根（沒有真正的 ITfComposition，故另設旗標）。
+	BOOL _isGameMode;
+	BOOL _isGameComposing;
 	
 	CStringRange lastReadingString;
 

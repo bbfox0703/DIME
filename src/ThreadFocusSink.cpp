@@ -73,7 +73,8 @@ STDAPI CDIME::OnSetThreadFocus()
 
 STDAPI CDIME::OnKillThreadFocus()
 {
-	debugPrint(L"CDIME::OnSetThreadFocus()\n");
+    debugPrint(L"CDIME::OnKillThreadFocus()\n");
+    _LeaveGameMode();
     if (_pUIPresenter)
     {
         ITfDocumentMgr* pCandidateListDocumentMgr = nullptr;
@@ -81,14 +82,10 @@ STDAPI CDIME::OnKillThreadFocus()
 
         if (pTfContext && SUCCEEDED(pTfContext->GetDocumentMgr(&pCandidateListDocumentMgr)) && pCandidateListDocumentMgr)
         {
-            if (_pDocMgrLastFocused)
-            {
-                _pDocMgrLastFocused->Release();
-				_pDocMgrLastFocused = nullptr;
-            }
+            auto* previous = _pDocMgrLastFocused;
             _pDocMgrLastFocused = pCandidateListDocumentMgr;
-            if (_pDocMgrLastFocused)
-                _pDocMgrLastFocused->AddRef();
+            if (previous)
+                previous->Release();
         }
         _pUIPresenter->OnKillThreadFocus();
     }

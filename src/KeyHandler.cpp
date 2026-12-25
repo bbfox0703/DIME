@@ -82,6 +82,16 @@ HRESULT CDIME::_HandleComplete(TfEditCookie ec, _In_ ITfContext *pContext)
 	debugPrint(L"CDIME::_HandleComplete()");
     _DeleteCandidateList(FALSE, pContext);
 
+    // 遊戲降级模式：沒有真正的 ITfComposition 可 end（_TerminateComposition 會是 no-op），
+    // 改把降级組字旗標清回 FALSE 並隱藏自繪組字列，避免組字狀態卡住。
+    if (_isGameMode)
+    {
+        _gameQueued = 0;
+        _HideGameComposing();
+        _isGameComposing = FALSE;
+        return S_OK;
+    }
+
     // just terminate the composition
     _TerminateComposition(ec, pContext);
 
@@ -101,6 +111,16 @@ HRESULT CDIME::_HandleCancel(TfEditCookie ec, _In_ ITfContext *pContext)
     _RemoveDummyCompositionForComposing(ec, _pComposition);
 
     _DeleteCandidateList(TRUE, pContext);
+
+    // 遊戲降级模式：沒有真正的 composition 可 terminate（_TerminateComposition 內部
+    // 已被 if (_pComposition) 包住，是 no-op），這裡確保降级組字旗標清乾淨並隱藏自繪組字列。
+    if (_isGameMode)
+    {
+        _gameQueued = 0;
+        _HideGameComposing();
+        _isGameComposing = FALSE;
+        return S_OK;
+    }
 
     _TerminateComposition(ec, pContext);
 
@@ -133,15 +153,58 @@ HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContex
         _HandleCompositionFinalize(ec, pContext, TRUE);
     }
 
+    // 遊戲降级模式分支：空 text store 上 _StartComposition／GetSelection／coverage 檢查都會失敗
+    // （原本會 return S_FALSE 而看不到字根），這裡全部跳過，直接走 AddVirtualKey + worker。
+    // 用獨立的提前 return，不會進到下方會 Release 未初始化 tfSelection.range 的 Exit 標籤。
+    if (_isGameMode)
+    {
+        if (!_IsComposing())
+        {
+            // 沒有真正的 ITfComposition，改用旗標標記「已在降级模式下緩衝字根」。
+            _isGameComposing = TRUE;
+        }
+
+        if (pCompositionProcessorEngine->AddVirtualKey(wch))
+        {
+            debugPrint(L"CDIME::_HandleCompositionInput() [GameMode] AddVirtualKey succeeded with wch=%c (0x%x)", wch, wch);
+            _HandleCompositionInputWorker(pCompositionProcessorEngine, ec, pContext);
+        }
+        else
+        {
+            debugPrint(L"CDIME::_HandleCompositionInput() [GameMode] AddVirtualKey FAILED with wch=%c (0x%x)", wch, wch);
+            if (Global::imeMode == IME_MODE::IME_MODE_PHONETIC)
+                DoBeep(BEEP_TYPE::BEEP_WARNING);
+            else
+            {
+                // 加入 virtual key 失敗（超過最大碼數等）。
+                if (CConfig::GetClearOnBeep()) _HandleCancel(ec, pContext);
+                DoBeep(BEEP_TYPE::BEEP_COMPOSITION_ERROR);
+            }
+        }
+        return S_OK;
+    }
+
     // Start the new (std::nothrow) compositon if there is no composition.
     if (!_IsComposing())
     {
         _StartComposition(pContext);
+        if (!_pComposition) return S_FALSE;
     }
 
     // first, test where a keystroke would go in the document if we did an insert
     if (pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &tfSelection, &fetched) != S_OK || fetched != 1)
     {
+        return S_FALSE;
+    }
+
+    // The host can end composition during GetSelection.
+    if (_pComposition == nullptr)
+    {
+        debugPrint(L"CDIME::_HandleCompositionInput() _pComposition = nullptr, key passthrough");
+        if (tfSelection.range != nullptr)
+        {
+            tfSelection.range->Release();
+        }
         return S_FALSE;
     }
 
@@ -225,7 +288,7 @@ HRESULT CDIME::_HandleCompositionInputWorker(_In_ CCompositionProcessorEngine *p
 
 		if (nCount)
 		{
-			hr = _CreateAndStartCandidate(pCompositionProcessorEngine, ec, pContext);
+			hr = _isGameMode ? _GameStartCandidateList(ec, pContext) : _CreateAndStartCandidate(pCompositionProcessorEngine, ec, pContext);
 			if (SUCCEEDED(hr))
 			{
 				_pUIPresenter->_ClearCandidateList();
@@ -251,7 +314,7 @@ HRESULT CDIME::_HandleCompositionInputWorker(_In_ CCompositionProcessorEngine *p
 			else if (readingString.GetLength() && isWildcardIncluded)
 			{
 
-				hr = _CreateAndStartCandidate(pCompositionProcessorEngine, ec, pContext);
+				hr = _isGameMode ? _GameStartCandidateList(ec, pContext) : _CreateAndStartCandidate(pCompositionProcessorEngine, ec, pContext);
 				if (SUCCEEDED(hr))
 				{
 					_pUIPresenter->_ClearCandidateList();
@@ -338,7 +401,7 @@ HRESULT CDIME::_HandleCompositionConvert(TfEditCookie ec, _In_ ITfContext *pCont
     int nCount = candidateList.Count();
     if (nCount)
     {
-		 if (SUCCEEDED(_CreateAndStartCandidate(pCompositionProcessorEngine, ec, pContext)))
+		 if (SUCCEEDED(_isGameMode ? _GameStartCandidateList(ec, pContext) : _CreateAndStartCandidate(pCompositionProcessorEngine, ec, pContext)))
 		 {
 			_candidateMode = CANDIDATE_MODE::CANDIDATE_ORIGINAL;
 			 _isCandidateWithWildcard = isWildcardSearch;
@@ -387,12 +450,49 @@ HRESULT CDIME::_HandleCompositionBackspace(TfEditCookie ec, _In_ ITfContext *pCo
     // Start the new (std::nothrow) compositon if there is no composition.
     if (!_IsComposing())
     {
+        return S_FALSE;
+    }
+
+    // 遊戲降级模式分支：跳過 GetSelection／coverage 檢查（空 context 會失敗），
+    // 保留其後的 RemoveVirtualKey 與 worker／cancel 邏輯。
+    // 用獨立提前 return，不會進到會 Release 未初始化 tfSelection.range 的 Exit 標籤。
+    if (_isGameMode)
+    {
+        CCompositionProcessorEngine* pCompositionProcessorEngineGame = _pCompositionProcessorEngine;
+        DWORD_PTR vKeyLenGame = pCompositionProcessorEngineGame->GetVirtualKeyLength();
+        if (vKeyLenGame)
+        {
+            BOOL symbolMode = pCompositionProcessorEngineGame->IsEscapeInput();
+            pCompositionProcessorEngineGame->RemoveVirtualKey(vKeyLenGame - 1);
+
+            if ((pCompositionProcessorEngineGame->GetVirtualKeyLength() && !symbolMode) &&
+                !(Global::imeMode == IME_MODE::IME_MODE_PHONETIC && _candidateMode != CANDIDATE_MODE::CANDIDATE_NONE))
+            {
+                _HandleCompositionInputWorker(pCompositionProcessorEngineGame, ec, pContext);
+            }
+            else
+            {
+                _HandleCancel(ec, pContext);
+            }
+        }
         return S_OK;
     }
 
     // first, test where a keystroke would go in the document if we did an insert
     if (FAILED(pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &tfSelection, &fetched)) || fetched != 1)
     {
+        return S_FALSE;
+    }
+
+    // 上面的守衛用的是 _IsComposing()，降级模式（_isGameComposing）也會通過，
+    // 但此時 _pComposition 為 nullptr → 直接解參考会当機。歸還 range 後讓按鍵直通。
+    if (_pComposition == nullptr)
+    {
+        debugPrint(L"CDIME::_HandleCompositionBackspace() _pComposition = nullptr, key passthrough");
+        if (tfSelection.range != nullptr)
+        {
+            tfSelection.range->Release();
+        }
         return S_FALSE;
     }
 
@@ -449,8 +549,16 @@ Exit:
 HRESULT CDIME::_HandleCompositionArrowKey(TfEditCookie ec, _In_ ITfContext *pContext, KEYSTROKE_FUNCTION keyFunction)
 {
     ITfRange* pRangeComposition = nullptr;
-    TF_SELECTION tfSelection;
+    TF_SELECTION tfSelection = {};
     ULONG fetched = 0;
+
+    // 遊戲降级模式（空 text store）沒有真正的 ITfComposition，本函式需要 composition range，
+    // 這裡直接讓方向鍵直通（S_FALSE = 不吃鍵），避免 _pComposition null 解參考而当機。
+    if (_pComposition == nullptr)
+    {
+        debugPrint(L"CDIME::_HandleCompositionArrowKey() _pComposition = nullptr, key passthrough");
+        return S_FALSE;
+    }
 
     // get the selection
     if (FAILED(pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &tfSelection, &fetched))
@@ -477,7 +585,10 @@ HRESULT CDIME::_HandleCompositionArrowKey(TfEditCookie ec, _In_ ITfContext *pCon
     pRangeComposition->Release();
 
 Exit:
-    tfSelection.range->Release();
+    if (tfSelection.range != nullptr)
+    {
+        tfSelection.range->Release();
+    }
     return S_OK;
 }
 
@@ -561,29 +672,74 @@ HRESULT CDIME::_HandleCompositionAddressChar(TfEditCookie ec, _In_ ITfContext *p
 //    [in] dwKeyFunction - Function regarding virtual key
 //----------------------------------------------------------------------------
 
-HRESULT CDIME::_InvokeKeyHandler(_In_ ITfContext *pContext, UINT code, WCHAR wch, DWORD flags, _KEYSTROKE_STATE keyState)
+HRESULT CDIME::_InvokeKeyHandler(_In_ ITfContext *pContext, UINT code, WCHAR wch, DWORD flags, _KEYSTROKE_STATE keyState, _Inout_opt_ BOOL* eaten)
 {
-    flags;
-
-    CKeyHandlerEditSession* pEditSession = nullptr;
-    HRESULT hr = E_FAIL;
-
-    // we'll insert a char ourselves in place of this keystroke
-    pEditSession = new (std::nothrow) CKeyHandlerEditSession(this, pContext, code, wch, keyState);
-    if (pEditSession == nullptr)
+    UNREFERENCED_PARAMETER(flags);
+    auto session = new (std::nothrow) CKeyHandlerEditSession(this, pContext, code, wch, keyState, _gameTarget);
+    if (!session)
     {
-        goto Exit;
+        if (eaten) *eaten = FALSE;
+        return E_OUTOFMEMORY;
+    }
+    if (_isGameMode)
+    {
+        HRESULT result = session->DoEditSession(0);
+        if (eaten && result == S_FALSE) *eaten = FALSE;
+        session->Release();
+        return result;
     }
 
-    //
-    // Call CKeyHandlerEditSession::DoEditSession().
-    //
-    // Do not specify TF_ES_SYNC so edit session is not invoked on WinWord
-    //
-    hr = pContext->RequestEditSession(_tfClientId, pEditSession, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
+    // TSF reports the request and the edit session separately. Pending edits still own the key.
+    HRESULT result = E_FAIL;
+    HRESULT request = pContext->RequestEditSession(_tfClientId, session,
+        TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &result);
+    session->Release();
+    if (FAILED(request))
+    {
+        if (eaten) *eaten = FALSE;
+        return request;
+    }
 
-    pEditSession->Release();
+    if (eaten && (result == TF_E_SYNCHRONOUS || result == TF_E_READONLY ||
+        (result == S_FALSE && keyState.Category == KEYSTROKE_CATEGORY::CATEGORY_COMPOSING)))
+    {
+        *eaten = FALSE;
+    }
+    return result;
+}
 
-Exit:
+//+---------------------------------------------------------------------------
+//
+// _GameStartCandidateList
+//
+// 遊戲降级模式專用：空 text store 的 host 沒有 _pComposition，無法像
+// _CreateAndStartCandidate 那樣用 _pComposition->GetRange 取候選窗錨點
+// （會 null-deref）。這裡改以 null range 啟動候選窗，_StartCandidateList
+// 允許 pRangeComposition 為 null（phrase 候選已是這種用法），定位交給
+// GetGUIThreadInfo／快取 rect。僅在尚無候選窗（CANDIDATE_NONE）時啟動，
+// 語意與 _CreateAndStartCandidate 一致。
+//----------------------------------------------------------------------------
+
+HRESULT CDIME::_GameStartCandidateList(TfEditCookie ec, _In_ ITfContext *pContext)
+{
+	debugPrint(L"CDIME::_GameStartCandidateList(), _candidateMode = %d", (int)_candidateMode);
+    if (!_pUIPresenter || !_pCompositionProcessorEngine || !pContext)
+    {
+        return E_UNEXPECTED;
+    }
+    if (_candidateMode != CANDIDATE_MODE::CANDIDATE_NONE)
+    {
+        return S_OK;
+    }
+
+    ITfDocumentMgr* pDocumentMgr = nullptr;
+    HRESULT hr = pContext->GetDocumentMgr(&pDocumentMgr);
+    if (FAILED(hr) || !pDocumentMgr)
+    {
+        return FAILED(hr) ? hr : E_UNEXPECTED;
+    }
+    hr = _pUIPresenter->_StartCandidateList(_tfClientId, pDocumentMgr, pContext, ec,
+        nullptr, _pCompositionProcessorEngine->GetCandidateWindowWidth());
+    pDocumentMgr->Release();
     return hr;
 }

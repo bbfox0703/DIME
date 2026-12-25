@@ -73,5 +73,7 @@ public:
 private:
     LONG _refCount;
     ITfTextInputProcessorEx* _pTip;
+public:
+    void Disconnect() { _pTip = nullptr; }
 };
 

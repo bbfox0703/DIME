@@ -88,7 +88,7 @@ HRESULT CDIME::_HandleCandidateWorker(TfEditCookie ec, _In_ ITfContext *pContext
 	DWORD_PTR candidateLen = 0;
 	BOOL arrayUsingSPCode =FALSE;
 
-	if (!_IsComposing())
+	if (!_isGameMode && !_IsComposing())
 		_StartComposition(pContext);
 
 	candidateLen = _pUIPresenter->_GetSelectedCandidateString(&pCandidateString);
@@ -200,7 +200,16 @@ HRESULT CDIME::_HandleCandidateWorker(TfEditCookie ec, _In_ ITfContext *pContext
 	}
 	else
 	{
-		hr = _AddComposingAndChar(ec, pContext, &convertedString);
+		if (_isGameMode)
+		{
+			// 遊戲降级模式：沒有 text store 可寫，改用 _AddCharAndFinalize 的降级分支，
+			// 把選好的字用 PostMessage(WM_CHAR) 直接送給遊戲視窗。
+			hr = _AddCharAndFinalize(ec, pContext, &convertedString);
+		}
+		else
+		{
+			hr = _AddComposingAndChar(ec, pContext, &convertedString);
+		}
 		if (FAILED(hr))	return hr;
 		// Do not send _endcandidatelist (or handleComplete) here to avoid cand dissapear in win8 metro
 		_HandleComplete(ec,pContext);
@@ -228,6 +237,19 @@ HRESULT CDIME::_HandleCandidateWorker(TfEditCookie ec, _In_ ITfContext *pContext
 			_pUIPresenter->_SetCandidateSelection(-1, FALSE); // set selected index to -1 if showing phrase candidates
 			_candidateMode = CANDIDATE_MODE::CANDIDATE_PHRASE;
 			_isCandidateWithWildcard = FALSE;
+
+			if (_isGameMode)
+			{
+				// The empty text store has no composition to anchor or probe.
+				// Show the phrase list with a null range, like _GameStartCandidateList.
+				ITfDocumentMgr* pDocMgr = nullptr;
+				if (SUCCEEDED(pContext->GetDocumentMgr(&pDocMgr)) && pDocMgr)
+				{
+					_pUIPresenter->_StartCandidateList(_tfClientId, pDocMgr, pContext, ec, nullptr, _pCompositionProcessorEngine->GetCandidateWindowWidth());
+					pDocMgr->Release();
+				}
+				goto Exit;
+			}
 
 			// Tell UIPresenter to skip the next candidate reposition.
 			// The space composition below triggers OnLayoutChange asynchronously with a stale
@@ -326,7 +348,9 @@ HRESULT CDIME::_HandlePhraseFinalize(TfEditCookie ec, _In_ ITfContext *pContext)
     if (phraseLen)
     {
 
-        if ((hr = _AddComposingAndChar(ec, pContext, &phraseString)) != S_OK)
+        // 遊戲降级模式：聯想詞同樣沒有 text store 可寫，改走降级提交分支送進遊戲。
+        if ((hr = _isGameMode ? _AddCharAndFinalize(ec, pContext, &phraseString)
+                              : _AddComposingAndChar(ec, pContext, &phraseString)) != S_OK)
         {
             return hr;
         }
@@ -389,27 +413,39 @@ HRESULT CDIME::_HandlePhraseSelectByNumber(TfEditCookie ec, _In_ ITfContext *pCo
 HRESULT CDIME::_CreateAndStartCandidate(_In_ CCompositionProcessorEngine *pCompositionProcessorEngine, TfEditCookie ec, _In_ ITfContext *pContext)
 {
 	debugPrint(L"CDIME::_CreateAndStartCandidate(), _candidateMode = %d", _candidateMode);
-    HRESULT hr = S_OK;
-
-	
-	if ((_candidateMode == CANDIDATE_MODE::CANDIDATE_NONE) && (_pUIPresenter))
+    if (!_pUIPresenter || !pCompositionProcessorEngine || !pContext)
     {
- 
-		// we don't cache the document manager object. So get it from pContext.
-		ITfDocumentMgr* pDocumentMgr = nullptr;
-		if (SUCCEEDED(pContext->GetDocumentMgr(&pDocumentMgr)))
-		{
-			// get the composition range.
-			ITfRange* pRange = nullptr;
-			if (SUCCEEDED(_pComposition->GetRange(&pRange)))
-			{
-				hr = _pUIPresenter->_StartCandidateList(_tfClientId, pDocumentMgr, pContext, ec, pRange, pCompositionProcessorEngine->GetCandidateWindowWidth());
-				pRange->Release();
-			}
-			pDocumentMgr->Release();
-		}
-	}
-	return hr;
+        return E_UNEXPECTED;
+    }
+    if (_candidateMode != CANDIDATE_MODE::CANDIDATE_NONE)
+    {
+        return S_OK;
+    }
+    if (!_pComposition)
+    {
+        return E_UNEXPECTED;
+    }
+
+    ITfDocumentMgr* manager = nullptr;
+    HRESULT hr = pContext->GetDocumentMgr(&manager);
+    if (FAILED(hr) || !manager)
+    {
+        return FAILED(hr) ? hr : E_UNEXPECTED;
+    }
+    ITfRange* range = nullptr;
+    hr = _pComposition->GetRange(&range);
+    if (SUCCEEDED(hr) && range)
+    {
+        hr = _pUIPresenter->_StartCandidateList(_tfClientId, manager, pContext, ec,
+            range, pCompositionProcessorEngine->GetCandidateWindowWidth());
+        range->Release();
+    }
+    else if (SUCCEEDED(hr))
+    {
+        hr = E_UNEXPECTED;
+    }
+    manager->Release();
+    return hr;
 }
 
 
