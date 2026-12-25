@@ -754,6 +754,61 @@ namespace DIMEIntegratedTests
                 L"Esc in phrase mode must cancel the phrase candidate.");
         }
 
+        TEST_METHOD(Fork_GameModeBackspace_RemovesRootsWithoutComposition)
+        {
+            CComPtr<CDIME> ime;
+            ime.Attach(new CDIME());
+            StubTfContext context;
+            ime->_pCompositionProcessorEngine = new CCompositionProcessorEngine(ime);
+            auto* engine = ime->_pCompositionProcessorEngine;
+            ime->_isGameMode = TRUE;
+            ime->_isGameComposing = TRUE;
+            ime->_candidateMode = CANDIDATE_MODE::CANDIDATE_INCREMENTAL;
+            Assert::IsTrue(engine->AddVirtualKey(L'a') != FALSE);
+            Assert::IsTrue(engine->AddVirtualKey(L'b') != FALSE);
+
+            // The first Backspace drops one root and keeps composing.
+            Assert::AreEqual(S_OK, ime->_HandleCompositionBackspace(0, &context));
+            Assert::AreEqual(static_cast<DWORD_PTR>(1), engine->GetVirtualKeyLength());
+            Assert::IsTrue(ime->_IsComposing() != FALSE);
+
+            // The next one drops the last root and closes the list.
+            Assert::AreEqual(S_OK, ime->_HandleCompositionBackspace(0, &context));
+            Assert::AreEqual(static_cast<DWORD_PTR>(0), engine->GetVirtualKeyLength());
+            Assert::IsFalse(ime->_IsComposing() != FALSE);
+            Assert::IsTrue(ime->_candidateMode == CANDIDATE_MODE::CANDIDATE_NONE);
+
+            // With nothing left to delete, the key belongs to the game.
+            Assert::AreEqual(S_FALSE, ime->_HandleCompositionBackspace(0, &context));
+            ime->_isGameMode = FALSE;
+        }
+
+        TEST_METHOD(Fork_GameModeBackspace_CancelsCandidateList)
+        {
+            CComPtr<CDIME> ime;
+            ime.Attach(new CDIME());
+            StubTfContext context;
+            ime->_pCompositionProcessorEngine = new CCompositionProcessorEngine(ime);
+            auto* engine = ime->_pCompositionProcessorEngine;
+            ime->_isGameMode = TRUE;
+            ime->_isGameComposing = TRUE;
+            ime->_candidateMode = CANDIDATE_MODE::CANDIDATE_ORIGINAL;
+            Assert::IsTrue(engine->AddVirtualKey(L'a') != FALSE);
+
+            _KEYSTROKE_STATE state = {};
+            WCHAR wch = L'\b';
+            Assert::IsTrue(engine->IsVirtualKeyNeed(VK_BACK, &wch, TRUE,
+                CANDIDATE_MODE::CANDIDATE_ORIGINAL, FALSE, 3, 0, &state) != FALSE);
+            Assert::IsTrue(state.Category == KEYSTROKE_CATEGORY::CATEGORY_CANDIDATE);
+            Assert::IsTrue(state.Function == KEYSTROKE_FUNCTION::FUNCTION_CANCEL);
+
+            ime->_InvokeKeyHandler(&context, VK_BACK, wch, 0, state);
+            Assert::AreEqual(static_cast<DWORD_PTR>(0), engine->GetVirtualKeyLength());
+            Assert::IsFalse(ime->_IsComposing() != FALSE);
+            Assert::IsTrue(ime->_candidateMode == CANDIDATE_MODE::CANDIDATE_NONE);
+            ime->_isGameMode = FALSE;
+        }
+
         // Fork behavior: associated phrases are picked with a bare digit.
         // Upstream needs Shift+digit, so a merge must not bring that back.
         TEST_METHOD(Fork_PhraseSelection_UsesDigitWithoutShift)
