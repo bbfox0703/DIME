@@ -18,62 +18,21 @@
 
 ### 下載
 
-   <!-- RELEASE_DOWNLOAD_START -->
-   **最新穩定發行版本 DIME v.1.3.610（更新日期: 2026-04-07）**
-   <!-- RELEASE_DOWNLOAD_END -->
+[**下載最新版本**](https://github.com/bbfox0703/DIME/releases/latest)
 
-   [DIME-Universal.zip](https://github.com/bbfox0703/DIME/releases/latest/download/DIME-Universal.zip)
-   （單一安裝檔支援 x86/x64/ARM64，安裝程式自動偵測平台）
-
-   | 檔案 | 支援平台 |
-   |------|----------|
-   | [DIME-64bit.msi](https://github.com/bbfox0703/DIME/releases/latest/download/DIME-64bit.msi) | Windows x64/ARM64 (64位元) |
-   | [DIME-32bit.msi](https://github.com/bbfox0703/DIME/releases/latest/download/DIME-32bit.msi) | Windows x86（32位元） |
-
-   ---
-   <!-- DOWNLOAD_START -->     
-     <details>
-     <summary><b>最新開發版本 DIME v1.3.714 (更新日期: 2026-06-11)</b></summary>
-   <!-- DOWNLOAD_END -->
-       
-   [DIME-Universal.zip](https://github.com/bbfox0703/DIME/raw/refs/heads/master/installer/DIME-Universal.zip)
-
-   | 檔案 | 支援平台 |
-   |------|----------|
-   | [DIME-64bit.msi](https://github.com/bbfox0703/DIME/raw/refs/heads/master/installer/DIME-64bit.msi) | Windows x64/ARM64 (64位元) |
-   | [DIME-32bit.msi](https://github.com/bbfox0703/DIME/raw/refs/heads/master/installer/DIME-32bit.msi) | Windows x86（32位元） |
-
-   </details>
+| 檔案 | 適用平台 |
+|------|----------|
+| `DIME-Universal.zip`（建議） | x86、x64、ARM64，安裝程式自動偵測 |
+| `DIME-64bit.msi` | x64、ARM64 |
+| `DIME-32bit.msi` | x86 |
 
 ### 驗證檔案完整性
 
-   **最新穩定發行版本 SHA-256 CHECKSUM:**
-   <!-- RELEASE_CHECKSUM_START -->    
-    | 檔案 | SHA-256 CHECKSUM |
-    |------|----------------|
-    | DIME-Universal.exe | `C8550646B1DA860E88E8297CDD737B900663FFEE689870808F87354C3AFEE8D0` |
-    | DIME-Universal.zip | `B6FE18BCFC32984D3964D99CAD4F14A60CA4D399B070E9446DAF56E7A5D8AC9C` |
-    | DIME-64bit.msi | `4DA89896746DF4C645D329936074E4FB0F644D2199A2F523C124F8BAB347BBA9` |
-    | DIME-32bit.msi | `256AF8429A76AB934B31B751066D420780C3CED275B93BE35DA0C4A5EEA39BE9` |
-   <!-- RELEASE_CHECKSUM_END -->   
+每個版本的 SHA-256 都列在發行說明和 `SHA256SUMS.txt`。下載後可以自行比對：
 
-   <!-- CHECKSUM_START -->
-     <details>     
-     <summary><b>最新開發版本 DIME v1.3.714 SHA-256 CHECKSUM (更新日期: 2026-06-11)</b></summary>
-   
-    | 檔案 | SHA-256 CHECKSUM |
-    |------|----------------|
-    | DIME-Universal.exe | `8016CAD4FF74B8AD3A3B8A86B39A60332841924663A1084AB791D8BED1A297B5` |
-    | DIME-Universal.zip | `96CD9B4BC2C01DF1D72BC664A344EDE8C70796DAE521A56E7D722B90D7E70CD3` |
-    | DIME-64bit.msi | `7726C015E22D73122B3EF569A136E59313A90E3057B2B6925A31B63FB1C11BE9` |
-    | DIME-32bit.msi | `87AA2C696A1354ACDE05C289A2147791BE49016BDBA62A9EA4493B9D843D946C` |
-   <!-- CHECKSUM_END -->
-     </details>
-
-   ```powershell
-   Get-FileHash DIME-Universal.exe -Algorithm SHA256
-   Get-FileHash DIME-64bit.msi -Algorithm SHA256
-   ```
+```powershell
+Get-FileHash DIME-Universal.zip -Algorithm SHA256
+```
 
 ### 安裝步驟
 
@@ -84,6 +43,11 @@
 ### 移除
 
 在「設定」→「應用程式」→「已安裝的應用程式」中搜尋 DIME 並移除。
+
+## 建置與發行
+
+- 本機建置安裝檔：執行 `build-and-deploy.ps1`，環境需求見 [HOW_TO_BUILD.md](docs/HOW_TO_BUILD.md)。
+- 發行新版本：見 [RELEASE.md](docs/RELEASE.md)。
 
 ## 上游專案
 

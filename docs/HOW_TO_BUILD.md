@@ -236,7 +236,7 @@ This script automatically performs the following steps:
 2. 編譯 Custom Action DLL (`DIMEInstallerCA.dll`) 的 x64 與 Win32 版本 / Builds Custom Action DLL (`DIMEInstallerCA.dll`) for x64 and Win32
 3. 編譯 WiX MSI (`DIME-64bit.msi`、`DIME-32bit.msi`) 與 Burn bundle (`DIME-Universal.exe`) / Builds WiX MSIs and Burn bundle
 4. 建立 `DIME-Universal.zip` 壓縮檔 / Creates ZIP archive
-5. 計算 SHA-256 校驗和並更新 `README.md` / Calculates SHA-256 checksums and updates `README.md`
+5. 計算 SHA-256 校驗和 / Calculates SHA-256 checksums
 
 **可選參數 / Optional Parameters:**
 

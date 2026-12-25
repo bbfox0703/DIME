@@ -72,31 +72,22 @@ if (-not $SkipBuild) {
     # Step 2: Compile all platforms
     # ==============================================================================
     # Build order: Win32 first (DIMESettings only builds for Win32), then x64, then ARM64EC.
-    # DIMETests is excluded for ARM64EC to avoid missing atls.lib for ARM64 ATL.
+    # Only the shipped projects are built. DIMETests needs ATL and is run separately.
     $builds = @(
-        @{ Platform = "Win32";   Desc = "Win32 (x86 DLL + DIMESettings)" },
-        @{ Platform = "x64";     Desc = "x64 (AMD64 DLL)" },
-        @{ Platform = "ARM64EC"; Desc = "ARM64EC (ARM64 DLL)" }
+        @{ Platform = "Win32";   Target = "DIME;DIMESettings"; Desc = "Win32 (x86 DLL + DIMESettings)" },
+        @{ Platform = "x64";     Target = "DIME"; Desc = "x64 (AMD64 DLL)" },
+        @{ Platform = "ARM64EC"; Target = "DIME"; Desc = "ARM64EC (ARM64 DLL)" }
     )
 
     foreach ($build in $builds) {
         Write-Host "Building Release|$($build.Platform) - $($build.Desc)..." -ForegroundColor Yellow
 
-        # For ARM64EC, only build the DIME project (skip DIMETests which needs ARM64 ATL)
-        if ($build.Platform -eq "ARM64EC") {
-            & $msbuildExe $slnFile `
-                /p:Configuration=Release `
-                /p:Platform=$($build.Platform) `
-                /p:PlatformToolset=v145 `
-                /t:DIME `
-                /nologo /v:minimal
-        } else {
-            & $msbuildExe $slnFile `
-                /p:Configuration=Release `
-                /p:Platform=$($build.Platform) `
-                /p:PlatformToolset=v145 `
-                /nologo /v:minimal
-        }
+        & $msbuildExe $slnFile `
+            /p:Configuration=Release `
+            /p:Platform=$($build.Platform) `
+            /p:PlatformToolset=v145 `
+            "/t:$($build.Target)" `
+            /nologo /v:minimal
 
         if ($LASTEXITCODE -ne 0) {
             Write-Host "ERROR: Build failed for $($build.Platform)!" -ForegroundColor Red

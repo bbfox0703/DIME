@@ -6,7 +6,6 @@
 # 2. Builds WiX MSIs (DIME-64bit.msi, DIME-32bit.msi) and Burn Bundle (DIME-Universal.exe)
 # 3. Creates ZIP archive from the installer
 # 4. Calculates SHA-256 checksums for both .exe and .zip
-# 5. Updates README.md with the checksums
 # ==============================================================================
 param(
     # If non-empty, skip BuildInfo.h parsing and use this exact version string (e.g. "1.3.001.0")
@@ -18,7 +17,7 @@ param(
     # Suppress all Read-Host pause prompts (required for scripted/CI builds)
     [switch] $NonInteractive,
 
-    # Skip ZIP creation and README.md checksum update steps
+    # Skip the ZIP and checksum steps
     [switch] $SkipChecksumUpdate
 )
 
@@ -346,11 +345,11 @@ Write-Host "  Created: $zipFile" -ForegroundColor Green
 Write-Host ""
 
 # ==============================================================================
-# Step 5: Generate SHA-256 checksums and update README.md
+# Step 5: Show SHA-256 checksums
 # ==============================================================================
 Write-Host ""
 Write-Host "===============================================================================" -ForegroundColor Cyan
-Write-Host "Calculating SHA-256 checksums and updating README.md..." -ForegroundColor Cyan
+Write-Host "Calculating SHA-256 checksums..." -ForegroundColor Cyan
 Write-Host "===============================================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -361,7 +360,6 @@ $msi64Hash  = (Get-FileHash -Algorithm SHA256 -Path "$srcDir\DIME-64bit.msi").Ha
 $msi32Hash  = (Get-FileHash -Algorithm SHA256 -Path "$srcDir\DIME-32bit.msi").Hash
 $exeSize = (Get-Item $installerFile).Length
 $zipSize = (Get-Item $zipFile).Length
-$date = Get-Date -Format "yyyy-MM-dd"
 
 Write-Host "EXE File: $installerFile" -ForegroundColor White
 Write-Host "  Size: $exeSize bytes" -ForegroundColor White
@@ -378,58 +376,6 @@ Write-Host "MSI File: DIME-32bit.msi" -ForegroundColor White
 Write-Host "  SHA-256: $msi32Hash" -ForegroundColor Green
 Write-Host ""
 
-# Update README.md
-$readmePath = "..\README.md"
-
-if (-not (Test-Path $readmePath)) {
-    Write-Host "WARNING: README.md not found at $readmePath" -ForegroundColor Red
-} else {
-    # Use .NET methods for better encoding control
-    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
-    $readmeFullPath = (Resolve-Path $readmePath).Path
-    $content = [System.IO.File]::ReadAllText($readmeFullPath, $utf8NoBom)
-
-    # Build the new checksum section with direct Chinese text
-    # Note: This script file should be saved as UTF-8 with BOM for proper encoding
-    $checksumSection = @"
-
-     <details>     
-     <summary><b>最新開發版本 DIME v$buildVersionStrShort SHA-256 CHECKSUM (更新日期: $date)</b></summary>
-   
-    | 檔案 | SHA-256 CHECKSUM |
-    |------|----------------|
-    | DIME-Universal.exe | ``$exeHash`` |
-    | DIME-Universal.zip | ``$zipHash`` |
-    | DIME-64bit.msi | ``$msi64Hash`` |
-    | DIME-32bit.msi | ``$msi32Hash`` |
-
-"@
-
-    # Replace content between DOWNLOAD_START and DOWNLOAD_END markers
-    $downloadSection = @"
-     
-     <details>
-     <summary><b>最新開發版本 DIME v$buildVersionStrShort (更新日期: $date)</b></summary>
-
-"@
-    $downloadPattern = '(?s)(   <!-- DOWNLOAD_START -->).*?(   <!-- DOWNLOAD_END -->)'
-    $downloadReplacement = "`${1}$downloadSection`${2}"
-    $content = $content -replace $downloadPattern, $downloadReplacement
-
-    # Replace content between CHECKSUM_START and CHECKSUM_END markers
-    $pattern = '(?s)(   <!-- CHECKSUM_START -->).*?(   <!-- CHECKSUM_END -->)'
-    $replacement = "`${1}$checksumSection`${2}"
-    $content = $content -replace $pattern, $replacement
-
-    # Write back to file with UTF8 encoding (no BOM)
-    [System.IO.File]::WriteAllText($readmeFullPath, $content, $utf8NoBom)
-
-    Write-Host "README.md updated with checksums!" -ForegroundColor Green
-    Write-Host "  Updated EXE hash: $exeHash" -ForegroundColor Gray
-    Write-Host "  Updated ZIP hash: $zipHash" -ForegroundColor Gray
-    Write-Host "  Updated date: $date" -ForegroundColor Gray
-}
-
 } # end if (-not $SkipChecksumUpdate)
 
 # ==============================================================================
@@ -445,12 +391,6 @@ Write-Host "  - DIME-Universal.exe (Burn Bundle Installer)" -ForegroundColor Whi
 Write-Host "  - DIME-Universal.zip (ZIP Archive)" -ForegroundColor White
 Write-Host "  - DIME-64bit.msi (AMD64/ARM64 MSI, embedded in bundle)" -ForegroundColor White
   Write-Host "  - DIME-32bit.msi (32-bit MSI, embedded in bundle)" -ForegroundColor White
-Write-Host ""
-Write-Host "NEXT STEPS:" -ForegroundColor Yellow
-Write-Host "  1. Review the updated README.md with checksums" -ForegroundColor White
-Write-Host "  2. Commit both installer files and README.md" -ForegroundColor White
-Write-Host "  3. Create GitHub release with both .exe and .zip" -ForegroundColor White
-Write-Host "  4. The checksums are now embedded in README.md" -ForegroundColor White
 Write-Host ""
 Write-Host "===============================================================================" -ForegroundColor Cyan
 Write-Host ""

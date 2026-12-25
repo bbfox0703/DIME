@@ -1,75 +1,213 @@
+# Build, test and package DIME, then optionally create a GitHub release.
+#
+# Start it by hand: Actions > New Release > Run workflow.
+#   build-only  build, test and keep the installers as a workflow artifact
+#   draft       also create a draft release, so the notes can be edited first
+#   publish     also create a public release and make it "latest"
+#
+# draft and publish run on master only. The version and the tag come from the
+# commit count (src/buildInfo.cmd), for example v1.3.730-custom.
 name: New Release
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: What to do after the build
+        type: choice
+        options: [build-only, draft, publish]
+        default: build-only
 
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+permissions:
+  contents: read
+
+concurrency:
+  group: new-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
 
 jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      previous: ${{ steps.version.outputs.previous }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MODE: ${{ inputs.mode }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the version is the commit count
+
+      - name: Work out the version
+        id: version
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:MODE -ne 'build-only' -and $env:GITHUB_REF -ne 'refs/heads/master') {
+            throw "A release can only be made from master, not from $env:GITHUB_REF."
+          }
+          $tag = "v1.3.$(git rev-list --count HEAD)-custom"
+          $releases = gh release list --repo $env:GITHUB_REPOSITORY --limit 100 --json tagName,isLatest | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Could not list the releases.' }
+          if ($env:MODE -ne 'build-only' -and $releases.tagName -contains $tag) {
+            throw "$tag already has a release."
+          }
+          $previous = ($releases | Where-Object isLatest).tagName
+          "tag=$tag", "previous=$previous" >> $env:GITHUB_OUTPUT
+          "**$tag** ($env:MODE), previous release: $previous" >> $env:GITHUB_STEP_SUMMARY
+
+  test:
+    name: Test
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Build the tests
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          & $msbuild src\tests\DIMETests.vcxproj /p:Configuration=Debug /p:Platform=x64 /m /nologo /v:minimal
+          exit $LASTEXITCODE
+
+      - name: Run the tests
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vstest = & $vswhere -latest -find '**\TestPlatform\vstest.console.exe' | Select-Object -First 1
+          if (-not $vstest) { $vstest = & $vswhere -latest -find '**\TestWindow\vstest.console.exe' | Select-Object -First 1 }
+          & $vstest src\tests\bin\x64\Debug\DIMETests.dll /Platform:x64 /logger:trx
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-results
+          path: TestResults/*.trx
+          retention-days: 14
+
+  build:
+    name: Build
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install WiX 6  # version 7 needs a licence acceptance
+        run: |
+          dotnet tool install --global wix --version 6.0.2
+          exit $LASTEXITCODE
+
+      - name: Build and package
+        run: ./build-and-deploy.ps1 -NonInteractive -SkipChecksumUpdate
+
+      - name: Collect the files
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item installer\DIME-Universal.exe, installer\DIME-64bit.msi, installer\DIME-32bit.msi dist
+          Compress-Archive installer\DIME-Universal.exe dist\DIME-Universal.zip
+          $sums = Get-ChildItem dist | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          }
+          $sums | Set-Content dist\SHA256SUMS.txt
+          $sums
+
+      - name: Install and uninstall the 64-bit package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-Msi([string] $action, [string] $log) {
+            $msi = Resolve-Path dist\DIME-64bit.msi
+            $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "$action `"$msi`" /qn /norestart /l*v $log"
+            if ($p.ExitCode) { Get-Content $log -Tail 60; throw "msiexec $action returned $($p.ExitCode)." }
+          }
+          $dir = "$env:ProgramFiles\DIME"
+          $expected = ($env:TAG -replace '^v' -replace '-custom$')
+
+          Invoke-Msi '/i' install.log
+          foreach ($file in 'amd64\DIME.dll', 'x86\DIME.dll', 'DIMESettings.exe') {
+            $version = (Get-Item "$dir\$file").VersionInfo.FileVersion
+            "$file $version"
+            if (-not $version.StartsWith("$expected.")) { throw "$file is $version, expected $expected." }
+          }
+          foreach ($table in 'Array.cin', 'phone.cin') {
+            if ((Get-FileHash "$dir\$table").Hash -ne (Get-FileHash "Tables\$table").Hash) { throw "$table differs from Tables\$table." }
+          }
+
+          Invoke-Msi '/x' uninstall.log
+          if (Test-Path "$dir\amd64\DIME.dll") { throw 'DIME.dll is still there after the uninstall.' }
+          'Install and uninstall are fine.'
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: DIME-${{ needs.check.outputs.tag }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
   release:
-    name: Create Release
+    name: Release
+    needs: [check, test, build]
+    if: inputs.mode != 'build-only'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.check.outputs.tag }}
+      PREVIOUS: ${{ needs.check.outputs.previous }}
+      MODE: ${{ inputs.mode }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Read version from BuildInfo.h
-        id: version
-        run: |
-          ver=$(grep 'BUILD_VERSION_STR_SHORT' src/BuildInfo.h | sed 's/.*"\(.*\)".*/\1/')
-          echo "version=$ver" >> "$GITHUB_OUTPUT"
-          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
-
-      - name: Read release notes from DRAFT_RELEASE.md
-        id: notes
-        run: |
-          {
-            echo 'body<<RELEASE_EOF'
-            cat docs/DRAFT_RELEASE.md
-            echo 'RELEASE_EOF'
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Update release checksums in README.md
-        run: |
-          ver="${{ steps.version.outputs.version }}"
-          today=$(date +%Y-%m-%d)
-
-          # Extract checksum table from CHECKSUM_START/END (keep only table rows)
-          # Use exact markers to avoid matching RELEASE_CHECKSUM_START/END
-          # Filter out: markers, <details>/<summary> tags, 最新開發版本 header, blank lines
-          checksum_table=$(sed -n '/^[[:space:]]*<!-- CHECKSUM_START -->$/,/^[[:space:]]*<!-- CHECKSUM_END -->$/p' README.md \
-            | grep -v '^[[:space:]]*<!-- CHECKSUM_\(START\|END\) -->$\|最新開發版本\|<details\|</details\|<summary\|</summary\|^[[:space:]]*$')
-
-          # Replace RELEASE_CHECKSUM_START/END block with the latest checksum table
-          sed -i '/<!-- RELEASE_CHECKSUM_START -->/,/<!-- RELEASE_CHECKSUM_END -->/{
-            /<!-- RELEASE_CHECKSUM_START -->/!{/<!-- RELEASE_CHECKSUM_END -->/!d}
-            /<!-- RELEASE_CHECKSUM_START -->/r /dev/stdin
-          }' README.md <<< "$checksum_table"
-
-          # Update the release version header line
-          sed -i "s|最新穩定發行版本 DIME v\.[^ ]*（更新日期: [^)]*）|最新穩定發行版本 DIME v.${ver}（更新日期: ${today}）|" README.md
-
-          # Update the release checksum header line
-          sed -i "s|最新穩定發行版本 DIME v\.[^ ]* SHA-256 CHECKSUM (更新日期: [^)]*)|最新穩定發行版本 DIME v.${ver} SHA-256 CHECKSUM (更新日期: ${today})|" README.md
-
-
-      - name: Commit README.md updates
-        run: |
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          git add README.md
-          git diff --staged --quiet || git commit -m "Update release checksums for v${{ steps.version.outputs.version }} [bot]"
-          git push
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
+      - uses: actions/checkout@v7
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: DIME ${{ steps.version.outputs.tag }}
-          body: ${{ steps.notes.outputs.body }}
-          files: |
-            installer/DIME-64bit.msi
-            installer/DIME-32bit.msi
-            installer/DIME-Universal.zip
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: DIME-${{ needs.check.outputs.tag }}
+          path: dist
+
+      - name: Create the release
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY *> $null  # also finds drafts
+          if (-not $LASTEXITCODE) { throw "$env:TAG already has a release or a draft." }
+          $PSNativeCommandUseErrorActionPreference = $true
+          # The list goes in a code block: commit titles carry upstream issue
+          # numbers, which must not turn into links or mentions.
+          $range = if ($env:PREVIOUS) { "$env:PREVIOUS..HEAD" } else { 'HEAD' }
+          $changes = git log --no-merges --max-count=100 --format='- %s' $range
+          $sums = Get-Content dist/SHA256SUMS.txt
+          $notes = @(
+            '一般使用者請下載 `DIME-Universal.zip`，解壓縮後執行。升級不必重新開機；已開啟的程式要重新啟動才會用到新版。'
+            ''
+            '| 檔案 | 適用平台 |'
+            '|---|---|'
+            '| `DIME-Universal.zip`、`DIME-Universal.exe` | x86、x64、ARM64，自動偵測 |'
+            '| `DIME-64bit.msi` | x64、ARM64 |'
+            '| `DIME-32bit.msi` | x86 |'
+            ''
+            "## 變更（自 $env:PREVIOUS）"
+            ''
+            '```text'; $changes; '```'
+            ''
+            '## SHA-256'
+            ''
+            '```text'; $sums; '```'
+          )
+          $notes | Set-Content notes.md
+          $options = if ($env:MODE -eq 'draft') { @('--draft') } else { @('--latest') }
+          $files = (Get-ChildItem dist).FullName
+          gh release create $env:TAG @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title $env:TAG --notes-file notes.md @options
