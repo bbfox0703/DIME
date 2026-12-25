@@ -1,6 +1,6 @@
 # Host crash in SDL2 games — null `_pCandidateWnd` in `CUIPresenter::GetCurrentPage`
 
-- **Status:** Fixed (2026-12-25), with an automated test. Not yet checked in the game.
+- **Status:** Fixed (2026-12-25), with an automated test. Confirmed in the game by the user on the same day.
 - **Affected version:** 1.3.714.60611 (x64). The code line dates from 2013, so older versions are likely affected too.
 - **Severity:** High (host process crash, unsaved data is lost)
 - **Seen in:** Europa Universalis IV 1.37.5.0 (SDL2, statically linked)
@@ -70,7 +70,6 @@ The same upstream change also covers hosts that give DIME an empty (read-only) c
 - Automated: `Issue156_CandidatePageBeforeWindowCreation` in `src/tests` calls `GetCurrentPage` before the candidate window exists. It expects `S_OK` and page `0`.
 - Manual: type root keys in an SDL2 game text input. The game keeps running.
 
-## Not verified
+## Checked in the game
 
-- The fix has not been tried in Europa Universalis IV or another SDL2 game.
-- SDL2 now gets an empty list on `BeginUIElement`. Whether the candidate list then shows up correctly in the game (through `UpdateUIElement`) still needs a check.
+The user tested 1.3.726.61225 on 2026-12-25 with Europa Universalis IV: typing root keys no longer crashes the game, and the candidates show up. Other SDL2 games have not been tried.

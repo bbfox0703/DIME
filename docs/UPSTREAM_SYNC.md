@@ -111,4 +111,5 @@
 - Debug x64 測試 647 項全部通過。
 - Release 可以建置：x64、Win32、ARM64EC 的 `DIME.dll` 和 `DIMESettings.exe`。
 - 已在 Windows 11 x64 上由 1.3.714 升級到 1.3.726，沒有重新開機。
-- 還沒確認：SDL2 遊戲內的候選字顯示、Java 程式，以及實際使用時的聯想詞按鍵。
+- 使用者實測 1.3.726：Europa Universalis IV 輸入字根不再閃退，行列 30 的聯想詞可以直接按數字選字。
+- 還沒確認：其他 SDL2 遊戲、Java 程式。
