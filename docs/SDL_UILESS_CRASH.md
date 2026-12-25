@@ -74,4 +74,4 @@ The same upstream change also covers hosts that give DIME an empty (read-only) c
 
 The user tested 1.3.726.61225 on 2026-12-25 with Europa Universalis IV: typing root keys no longer crashes the game, and the candidates show up.
 
-Not tried in the game: Backspace while the candidate list is open. Automated tests cover it (`Fork_GameModeBackspace_RemovesRootsWithoutComposition` and `Fork_GameModeBackspace_CancelsCandidateList`). Other SDL2 games have not been tried either.
+Not tried in the game: Backspace while the candidate list is open. Automated tests cover it (`Fork_GameModeBackspace_*`: root keys, candidate list and associated phrases). Other SDL2 games have not been tried either.

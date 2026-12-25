@@ -783,6 +783,30 @@ namespace DIMEIntegratedTests
             ime->_isGameMode = FALSE;
         }
 
+        TEST_METHOD(Fork_GameModeBackspace_ClosesPhrasesAndReachesGame)
+        {
+            CComPtr<CDIME> ime;
+            ime.Attach(new CDIME());
+            StubTfContext context;
+            ime->_pCompositionProcessorEngine = new CCompositionProcessorEngine(ime);
+            ime->_isGameMode = TRUE;
+            ime->_candidateMode = CANDIDATE_MODE::CANDIDATE_PHRASE;
+
+            // Not eaten: the game deletes the character before the caret itself.
+            _KEYSTROKE_STATE state = {};
+            WCHAR wch = L'\b';
+            Assert::IsFalse(ime->_pCompositionProcessorEngine->IsVirtualKeyNeed(VK_BACK, &wch, FALSE,
+                CANDIDATE_MODE::CANDIDATE_PHRASE, FALSE, 3, -1, &state) != FALSE);
+            Assert::IsTrue(state.Category == KEYSTROKE_CATEGORY::CATEGORY_CANDIDATE);
+            Assert::IsTrue(state.Function == KEYSTROKE_FUNCTION::FUNCTION_CANCEL);
+
+            // OnTestKeyDown then closes the list with this state.
+            ime->_InvokeKeyHandler(&context, VK_BACK, wch, 0, state);
+            Assert::IsTrue(ime->_candidateMode == CANDIDATE_MODE::CANDIDATE_NONE);
+            Assert::IsFalse(ime->_IsComposing() != FALSE);
+            ime->_isGameMode = FALSE;
+        }
+
         TEST_METHOD(Fork_GameModeBackspace_CancelsCandidateList)
         {
             CComPtr<CDIME> ime;
