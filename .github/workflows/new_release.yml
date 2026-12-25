@@ -212,6 +212,6 @@ jobs:
             '```text'; $sums; '```'
           )
           $notes | Set-Content notes.md
-          $options = if ($env:MODE -eq 'draft') { @('--draft') } else { @('--latest') }
+          $state = if ($env:MODE -eq 'draft') { '--draft' } else { '--latest' }
           $files = (Get-ChildItem dist).FullName
-          gh release create $env:TAG @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title $env:TAG --notes-file notes.md @options
+          gh release create $env:TAG @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title $env:TAG --notes-file notes.md $state
